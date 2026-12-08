@@ -66,8 +66,16 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
             "moss" => vec![PlantGenome::moss()],
             "grass" => vec![PlantGenome::grass()],
             "tree" => vec![PlantGenome::tree()],
-            "mix" => vec![PlantGenome::moss(), PlantGenome::grass(), PlantGenome::tree()],
-            other => return Err(format!("unknown plants `{other}`: moss, grass, tree or mix")),
+            "mix" => vec![
+                PlantGenome::moss(),
+                PlantGenome::grass(),
+                PlantGenome::tree(),
+            ],
+            other => {
+                return Err(format!(
+                    "unknown plants `{other}`: moss, grass, tree or mix"
+                ));
+            }
         };
         let land: Vec<u32> = {
             let s = world.state();
@@ -133,6 +141,20 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
             summary.mean_temperature - 273.15,
             mods.join(", ")
         );
+        // Road to multicellularity: biomass-weighted colony traits.
+        let (mut adh, mut dif, mut w) = (0.0, 0.0, 0.0);
+        for (_, r) in life.registry().iter() {
+            adh += r.genome.adhesion as f64 * r.biomass;
+            dif += r.genome.differentiation as f64 * r.biomass;
+            w += r.biomass;
+        }
+        if w > 0.0 {
+            println!(
+                "        microbes: mean stickiness {:.2} · specialised cells {:.2}",
+                adh / w,
+                dif / w
+            );
+        }
         let v = s.vegetation.stats();
         if v.biomass > 0.0 {
             let forms: Vec<String> = GrowthForm::ALL
@@ -201,7 +223,7 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
         && let Some(year) = &s.climate.stats.last_year
     {
         println!("Vegetation by climate zone (land):");
-        let mut zones: Vec<_> = year.zones.iter().copied().collect();
+        let mut zones = year.zones.to_vec();
         zones.sort_by_key(|z| z.label());
         zones.dedup();
         for z in zones {
@@ -214,8 +236,16 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
                 continue;
             }
             let k = cells.len() as f64;
-            let lai = cells.iter().map(|&c| s.vegetation.leaf_area()[c as usize]).sum::<f64>() / k;
-            let height = cells.iter().map(|&c| s.vegetation.canopy_height(c)).sum::<f64>() / k;
+            let lai = cells
+                .iter()
+                .map(|&c| s.vegetation.leaf_area()[c as usize])
+                .sum::<f64>()
+                / k;
+            let height = cells
+                .iter()
+                .map(|&c| s.vegetation.canopy_height(c))
+                .sum::<f64>()
+                / k;
             let bio = cells.iter().map(|&c| s.vegetation.biomass(c)).sum::<f64>() / k;
             println!(
                 "  {:<14} {:>5} cells · LAI {:>5.2} · canopy {:>5.1} m · {:>8.1} mol C/m²",

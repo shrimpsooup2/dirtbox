@@ -111,6 +111,14 @@ impl AtmosphereChange {
     }
 }
 
+/// Share of the Sun's harsh ultraviolet (UV-B and UV-C) that reaches the
+/// ground, for oxygen at `air_oxygen` × today's level. Oxygen builds an
+/// ozone layer, and absorption grows exponentially with the ozone column:
+/// a few thousandths of today's oxygen already blocks most of it.
+pub fn uv_exposure(air_oxygen: f64) -> f64 {
+    (-air_oxygen.max(0.0) / 0.003).exp()
+}
+
 /// Moles of gas per bar of partial pressure on this planet.
 pub fn moles_per_bar(planet: &PlanetParams) -> f64 {
     1.0e5 * planet.body.surface_area() / (planet.body.gravity() * AIR_MOLAR_MASS)
@@ -586,7 +594,7 @@ impl Biosphere {
         let mixed = self.params.mixed_layer;
         let o2_saturated = O2_SATURATION * mixed * air_oxygen;
         let exchange = 1.0 - (-PISTON_VELOCITY * days / mixed).exp();
-        let uv_shield = 1.0 / (1.0 + air_oxygen / 0.01);
+        let uv_shield = uv_exposure(air_oxygen);
         let deep_oxic = 1.0 / (1.0 + air_oxygen / 0.05);
         let tectonics = planet.terrain.tectonic_activity;
         let n2_factor = (atm.n2 / 0.78).min(2.0);

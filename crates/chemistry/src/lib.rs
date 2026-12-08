@@ -15,7 +15,9 @@ pub mod metabolism;
 pub mod params;
 pub mod registry;
 
-pub use biosphere::{AtmosphereChange, Biosphere, Environment, LifeStats, moles_per_bar};
+pub use biosphere::{
+    AtmosphereChange, Biosphere, Environment, LifeStats, moles_per_bar, uv_exposure,
+};
 pub use events::{LifeEvent, Milestone};
 pub use genome::{Genome, MODULE_COUNT, Module};
 pub use metabolism::SLOTS;

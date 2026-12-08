@@ -158,13 +158,14 @@ impl Genome {
         Module::ALL.iter().any(|&m| m.fixes_carbon() && self.has(m))
     }
 
-    /// Bitmask of modules present (bit = module index).
-    /// How far along the road to multicellularity: sticky cells that
-    /// specialise, 0–1.
+    /// How well the cells hold together as a mat or colony, 0–1. Sticking
+    /// alone makes a biofilm that keeps its place in the light; cells that
+    /// also specialise make a more capable colony.
     pub fn colony(&self) -> f64 {
-        (self.adhesion * self.differentiation) as f64
+        (self.adhesion * (0.5 + 0.5 * self.differentiation)) as f64
     }
 
+    /// Bitmask of modules present (bit = module index).
     pub fn module_mask(&self) -> u8 {
         Module::ALL
             .iter()

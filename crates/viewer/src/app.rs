@@ -13,6 +13,7 @@ use dirtbox_core::time::QUANTUM_SECONDS;
 use dirtbox_core::{SimTime, Vec3};
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_hw::{BudgetInputs, HardwareInfo, detect, recommend, speed_for_population};
+use dirtbox_organism::{GrowthForm, PlantGenome};
 use dirtbox_planet::{Brush, BrushMode, Preset};
 use dirtbox_sim::{EvolutionSettings, MutationBoost, World};
 
@@ -122,6 +123,8 @@ pub struct DirtboxApp {
     speed: f64,
     fast_forward: Option<FastForward>,
     fast_forward_choice: Milestone,
+    /// Which plant the seeding tool plants (index into `SEED_PLANTS`).
+    plant_choice: usize,
     /// A message for the player (e.g. a milestone reached), with when it appeared.
     notice: Option<(String, Instant)>,
 
@@ -186,6 +189,7 @@ impl DirtboxApp {
             speed: 100.0,
             fast_forward: None,
             fast_forward_choice: Milestone::Metabolism(Module::OxygenicPhotosynthesis),
+            plant_choice: 1,
             notice: None,
             show_new_world: false,
             recipe,
@@ -435,7 +439,22 @@ impl DirtboxApp {
         ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
             Tab::View => self.view_tab(ui),
-            Tab::Life => self.life_tab(ui),
+            Tab::Life => {
+                // The plants are the newer chapter once they exist.
+                let plants = self
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|l| l.world.state().vegetation.is_alive());
+                if plants {
+                    self.plants_section(ui);
+                    ui.add_space(8.0);
+                }
+                self.life_tab(ui);
+                if !plants {
+                    ui.add_space(8.0);
+                    self.plants_section(ui);
+                }
+            }
             Tab::Planet => self.planet_tab(ui),
             Tab::Terraform => self.terraform_tab(ui),
             Tab::Settings => self.settings_tab(ui),
@@ -544,6 +563,152 @@ impl DirtboxApp {
                     );
                 });
         }
+    }
+
+    fn plants_section(&mut self, ui: &mut egui::Ui) {
+        let Some(l) = &mut self.loaded else { return };
+        section(ui, "Plants");
+        let state = l.world.state();
+        let v = state.vegetation.stats();
+        let gt = |mol: f64| mol * 12.0 / 1e15;
+        if state.vegetation.is_alive() {
+            egui::Grid::new("plants")
+                .num_columns(2)
+                .spacing([12.0, 2.0])
+                .show(ui, |ui| {
+                    row(
+                        ui,
+                        "Plant carbon",
+                        format!("{} Gt C", overlay::significant(gt(v.biomass) as f32)),
+                    );
+                    row(
+                        ui,
+                        "Dead plant matter",
+                        format!("{} Gt C", overlay::significant(gt(v.litter) as f32)),
+                    );
+                    row(ui, "Green land", format!("{:.0}%", 100.0 * v.green_land));
+                    row(ui, "Under forest", format!("{:.0}%", 100.0 * v.forest_land));
+                    row(
+                        ui,
+                        "Tallest",
+                        format!("{} m", overlay::significant(v.tallest as f32)),
+                    );
+                    row(
+                        ui,
+                        "Lineages",
+                        format!(
+                            "{} alive · {} ever",
+                            overlay::group(v.lineages as f32),
+                            overlay::group(state.vegetation.registry().total_ever() as f32)
+                        ),
+                    );
+                    row(ui, "Plant years", overlay::group(v.plant_years as f32));
+                });
+            ui.add_space(4.0);
+            for (k, form) in GrowthForm::ALL.iter().enumerate() {
+                let share = if v.biomass > 0.0 {
+                    v.form_biomass[k] / v.biomass
+                } else {
+                    0.0
+                };
+                ui.horizontal(|ui| {
+                    let [r, g, b] = overlay::growth_form_colour(*form);
+                    let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(sw, 2.0, Color32::from_rgb(r, g, b));
+                    let (bar, _) = ui.allocate_exact_size(egui::vec2(70.0, 8.0), Sense::hover());
+                    ui.painter().rect_filled(bar, 1.0, Color32::from_gray(45));
+                    let mut fill = bar;
+                    fill.set_width(bar.width() * share.clamp(0.0, 1.0) as f32);
+                    ui.painter()
+                        .rect_filled(fill, 1.0, Color32::from_rgb(r, g, b));
+                    ui.label(
+                        RichText::new(format!("{} {:.0}%", form.label(), share * 100.0)).small(),
+                    );
+                });
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Most common plants").small().strong());
+            let cal = state.calendar();
+            let mut top: Vec<_> = state
+                .vegetation
+                .registry()
+                .iter()
+                .filter(|(_, r)| r.biomass > 0.0)
+                .collect();
+            top.sort_by(|a, b| b.1.biomass.total_cmp(&a.1.biomass));
+            for (_, r) in top.iter().take(5) {
+                let g = &r.genome;
+                ui.horizontal(|ui| {
+                    let [cr, cg, cb] = overlay::growth_form_colour(g.form());
+                    let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(sw, 2.0, Color32::from_rgb(cr, cg, cb));
+                    ui.label(
+                        RichText::new(format!(
+                            "#{} {:.0}%",
+                            r.serial,
+                            100.0 * r.biomass / v.biomass.max(1e-30)
+                        ))
+                        .small(),
+                    )
+                    .on_hover_text(plant_details(
+                        g,
+                        r.parent,
+                        r.born / cal.year_length,
+                    ));
+                    ui.label(
+                        RichText::new(format!(
+                            "{}, up to {} m",
+                            g.form().label(),
+                            overlay::significant(g.max_height)
+                        ))
+                        .weak()
+                        .small(),
+                    );
+                });
+            }
+        } else {
+            ui.label(
+                RichText::new("No multicellular life yet. Plants arise when sticky, specialised colonies of oxygen-making microbes become organisms; they need an ozone layer before they can live on land.")
+                    .weak()
+                    .small(),
+            );
+        }
+        ui.add_space(4.0);
+        let mut lapse = state.vegetation.params.time_lapse;
+        if ui
+            .add(egui::Slider::new(&mut lapse, 1.0..=100.0).logarithmic(true).text("plant years per planet year"))
+            .on_hover_text("Plants live for decades, so they run on a faster clock than the weather. Each planet year stands for this many years of plant life.")
+            .changed()
+        {
+            l.world.state_mut().set_vegetation_time_lapse(lapse);
+        }
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("seed_plant")
+                .selected_text(SEED_PLANTS[self.plant_choice].0)
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for (k, (name, _)) in SEED_PLANTS.iter().enumerate() {
+                        ui.selectable_value(&mut self.plant_choice, k, *name);
+                    }
+                });
+            if ui
+                .button("Plant on all land")
+                .on_hover_text("A god tool: introduces a simple plant everywhere on land, skipping evolution. It still has to survive the climate, the soil and the sky.")
+                .clicked()
+            {
+                let state = l.world.state();
+                let land: Vec<CellId> = state.grid.cells().filter(|&c| !state.terrain.is_ocean(c)).collect();
+                let genome = (SEED_PLANTS[self.plant_choice].1)();
+                l.world.state_mut().introduce_plants(&land, genome, 0.05);
+                self.notice = Some((
+                    format!("Planted {} on {} land cells.", SEED_PLANTS[self.plant_choice].0.to_lowercase(), land.len()),
+                    Instant::now(),
+                ));
+                l.colours_dirty = true;
+            }
+        });
     }
 
     fn life_tab(&mut self, ui: &mut egui::Ui) {
@@ -1630,6 +1795,47 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                 row(ui, overlay.label(), text);
             }
         });
+    let veg = &state.vegetation;
+    let cohorts = veg.cohorts(cell);
+    if !cohorts.is_empty() {
+        let cal = state.calendar();
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "Plants: LAI {:.1}, canopy {} m, {} g C/m²",
+                veg.leaf_area()[i],
+                overlay::significant(veg.canopy_height(cell) as f32),
+                overlay::significant((veg.biomass(cell) * 12.0) as f32)
+            ))
+            .strong(),
+        );
+        for k in cohorts.iter().take(8) {
+            let Some(r) = veg.lineage(k.lineage) else {
+                continue;
+            };
+            ui.horizontal(|ui| {
+                let [cr, cg, cb] = overlay::growth_form_colour(r.genome.form());
+                let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(sw, 2.0, Color32::from_rgb(cr, cg, cb));
+                ui.label(
+                    RichText::new(format!(
+                        "#{} {} m tall, {}/m²",
+                        r.serial,
+                        overlay::significant(k.height as f32),
+                        overlay::significant(k.density as f32)
+                    ))
+                    .small(),
+                )
+                .on_hover_text(plant_details(
+                    &r.genome,
+                    r.parent,
+                    r.born / cal.year_length,
+                ));
+                ui.label(RichText::new(r.genome.form().label()).weak().small());
+            });
+        }
+    }
     let life = &state.life;
     let strains = life.strains_in(cell);
     if !strains.is_empty() {
@@ -1748,6 +1954,44 @@ fn draw_wind_arrows(
         painter.line_segment([b, b - dir * 4.0 + side * 2.4], stroke);
         painter.line_segment([b, b - dir * 4.0 - side * 2.4], stroke);
     }
+}
+
+/// A plant the seeding tool offers: its name and how to make its genome.
+type SeedPlant = (&'static str, fn() -> PlantGenome);
+
+/// Plants the seeding tool offers.
+const SEED_PLANTS: [SeedPlant; 3] = [
+    ("Moss", PlantGenome::moss),
+    ("Grass", PlantGenome::grass),
+    ("Trees", PlantGenome::tree),
+];
+
+/// Hover text describing a plant lineage's genome.
+fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String {
+    let (l, r, w) = g.allocation();
+    format!(
+        "{} · grows to {} m\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nArose in year {:.1}{}",
+        g.form().label(),
+        overlay::significant(g.max_height),
+        l * 100.0,
+        r * 100.0,
+        w * 100.0,
+        g.seed_share * 100.0,
+        overlay::significant(g.seed_mass * 12.0),
+        g.temp_optimum - 273.15,
+        g.temp_tolerance,
+        g.frost_hardiness,
+        g.drought_tolerance * 100.0,
+        if g.deciduous > 0.5 {
+            "Drops its leaves in bad seasons"
+        } else {
+            "Evergreen"
+        },
+        g.nitrogen_fixing * 100.0,
+        g.land * 100.0,
+        born_year,
+        parent.map_or(String::new(), |p| format!(" from #{p}")),
+    )
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {

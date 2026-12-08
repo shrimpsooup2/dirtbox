@@ -262,7 +262,7 @@ pub fn step_cell(
     }
 
     // --- Light: phototrophs shade each other ----------------------------
-    // Colonies (mats, floating filaments) sit on top and catch more of it.
+    // Mats and colonies hold their place at the top and catch more of it.
     let photo_weight = |s: usize| {
         let g = genome(s);
         bio[s]

@@ -498,6 +498,7 @@ dependencies = [
  "dirtbox-core",
  "dirtbox-grid",
  "dirtbox-hw",
+ "dirtbox-organism",
  "dirtbox-planet",
  "dirtbox-sim",
  "eframe",

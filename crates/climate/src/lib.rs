@@ -515,7 +515,8 @@ impl Climate {
                 // Roots draw water from deeper down: transpiration keeps
                 // going as the topsoil dries.
                 let leaves = self.canopy.get(i).copied().unwrap_or(0.0);
-                let access = ((self.soil[i] / p.soil_capacity) * (1.0 + 0.5 * leaves)).clamp(0.0, 1.0);
+                let access =
+                    ((self.soil[i] / p.soil_capacity) * (1.0 + 0.5 * leaves)).clamp(0.0, 1.0);
                 let e = (potential * access).min(self.soil[i] / dt);
                 self.soil[i] -= e * dt;
                 (e, LATENT_VAPORISATION)

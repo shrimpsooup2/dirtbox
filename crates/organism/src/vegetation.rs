@@ -19,7 +19,10 @@
 use rayon::prelude::*;
 
 use dirtbox_chemistry::metabolism::{NIT, PHOS, POOLS};
-use dirtbox_chemistry::{AtmosphereChange, Biosphere, Environment, Milestone, Module, moles_per_bar};
+use dirtbox_chemistry::{
+    AtmosphereChange, Biosphere, Environment, Milestone, Module, moles_per_bar, uv_exposure,
+};
+use dirtbox_climate::physics::{saturated_column_water, saturation_vapour_pressure};
 use dirtbox_climate::transport::Geometry;
 use dirtbox_core::Rng;
 use dirtbox_core::lineage::{Lineage, LineageId, Lineages};
@@ -38,12 +41,10 @@ const SECONDS_PER_YEAR: f64 = 365.25 * 86_400.0;
 pub const SLA: f64 = 0.4;
 /// Light extinction coefficient of foliage.
 const EXTINCTION: f64 = 0.5;
-/// Densest foliage a crown can hold, m² leaf per m² crown.
-const MAX_CROWN_LAI: f64 = 8.0;
 /// Carbon fixed per joule of usable light absorbed, at best (C3-like).
 const LIGHT_USE: f64 = 2.7e-7;
 /// Light at which leaves are half saturated, W m⁻² of usable light.
-const LIGHT_SATURATION: f64 = 150.0;
+const LIGHT_SATURATION: f64 = 120.0;
 /// CO₂ partial pressure at which photosynthesis runs at half speed, bar.
 const CO2_HALF: f64 = 3.0e-4;
 /// Wood needed per individual: COEF·h^3.5 mol C at Earth gravity.
@@ -51,7 +52,8 @@ const WOOD_COEF: f64 = 4.0;
 const WOOD_EXPONENT: f64 = 3.5;
 /// Crown area per individual: CROWN·h^1.5 m².
 const CROWN: f64 = 1.5;
-/// Upkeep at 20 °C, per year per mol of tissue.
+/// Upkeep at the plant's optimal temperature, per year per mol of tissue
+/// (leaves: in full sun).
 const LEAF_UPKEEP: f64 = 4.0;
 const ROOT_UPKEEP: f64 = 1.5;
 const WOOD_UPKEEP: f64 = 0.03;
@@ -69,8 +71,17 @@ const FIXATION_COST: f64 = 6.0;
 /// Nitrogen pulled back from leaves before they fall.
 const RESORPTION: f64 = 0.5;
 /// Litter decay per year at 20 °C in moist soil.
-const LITTER_DECAY: f64 = 0.5;
+const LITTER_DECAY: f64 = 0.6;
 const LITTER_DECAY_WATER: f64 = 3.0;
+/// Most of a year's growth that can go into new leaves.
+const LEAF_PRIORITY: f64 = 0.7;
+/// Plants start breeding at this share of their full height (trees fruit
+/// well before they stop growing).
+const MATURE_SHARE: f64 = 0.3;
+/// Leaf-internal CO₂ as a share of the air's (C3 plants).
+const CI_RATIO: f64 = 0.7;
+/// Plant years a new lineage is protected from merging.
+const SHIELD_YEARS: f64 = 40.0;
 /// How far a well-dispersed seed can carry in a plant year, m.
 const SEED_RANGE: f64 = 30_000.0;
 /// Phosphorus that roots can weather out of rock, mol m⁻² per plant year.
@@ -116,6 +127,9 @@ pub struct Cohort {
     pub store: f64,
     /// Plant years since the cohort formed.
     pub age: f64,
+    /// Plant years a new lineage is kept from being merged into another, so
+    /// that selection, not bookkeeping, decides its fate.
+    pub shielded: f64,
 }
 
 impl Cohort {
@@ -142,6 +156,10 @@ struct Month {
     temp: f64,
     wet: f64,
     light: f64,
+    /// Water leaving the ground and leaves (evapotranspiration), kg m⁻² s⁻¹.
+    evap: f64,
+    /// Relative humidity of the air, 0–1.
+    humidity: f64,
     seen: bool,
 }
 
@@ -183,8 +201,9 @@ struct CellOut {
     seeds_out: Vec<(LineageId, f64, f64)>,
     /// Seeds staying: same units.
     seeds_local: Vec<(LineageId, f64, f64)>,
-    /// Seeds carrying a new mutation: (parent, genome, count, carbon).
-    mutants: Vec<(LineageId, PlantGenome, f64, f64)>,
+    /// New mutations: (index of the cohort they arise in, genome). A tenth
+    /// of that cohort becomes the new lineage.
+    mutants: Vec<(usize, PlantGenome)>,
 }
 
 /// Read-only conditions for a plant year.
@@ -197,6 +216,9 @@ struct YearContext<'a> {
     /// travel kilometres, cells are hundreds of kilometres wide.
     crossing: &'a [f64],
     co2_factor: f64,
+    /// CO₂ mole fraction of the air, and surface pressure, Pa (water-use efficiency).
+    co2_fraction: f64,
+    pressure: f64,
     co2_cap: f64,
     uv: f64,
     gravity: f64,
@@ -236,6 +258,17 @@ fn water_fitness(g: &PlantGenome, wet: f64, root_ratio: f64) -> f64 {
     let reach = 1.0 - (1.0 - wet.clamp(0.0, 1.0)).powf(1.0 + root_ratio.min(3.0));
     let wilt = 0.02 + 0.25 * (1.0 - g.drought_tolerance as f64);
     ((reach - wilt) / 0.3).clamp(0.0, 1.0)
+}
+
+/// Carbon fixed per kg of water transpired, mol C kg⁻¹: CO₂ diffuses in as
+/// water diffuses out, A/E = c_a(1 − c_i/c_a) / (1.6·D), where D is the
+/// vapour-pressure deficit as a mole fraction.
+fn water_use_efficiency(co2_fraction: f64, temperature: f64, humidity: f64, pressure: f64) -> f64 {
+    let deficit = saturation_vapour_pressure(temperature) * (1.0 - humidity.clamp(0.0, 1.0))
+        / pressure.max(1.0);
+    // Even saturated air leaves leaves a little warmer and drier than it.
+    let deficit = deficit.max(1.0e-3);
+    co2_fraction * (1.0 - CI_RATIO) / (1.6 * deficit) / 0.018
 }
 
 fn height_from_wood(wood_per_individual: f64, coef: f64) -> f64 {
@@ -324,7 +357,10 @@ impl Vegetation {
     /// Plant and litter carbon, mol C (conserved with the air's CO₂).
     pub fn carbon_inventory(&self, geo: &Geometry) -> f64 {
         (0..self.cells.len())
-            .map(|i| (self.cells[i].iter().map(Cohort::biomass).sum::<f64>() + self.litter[i]) * geo.area[i])
+            .map(|i| {
+                (self.cells[i].iter().map(Cohort::biomass).sum::<f64>() + self.litter[i])
+                    * geo.area[i]
+            })
             .sum()
     }
 
@@ -341,7 +377,9 @@ impl Vegetation {
             write(self.litter_n[i].to_bits());
             for c in cell {
                 write(c.lineage as u64);
-                for v in [c.density, c.height, c.leaf, c.wood, c.root, c.store, c.age] {
+                for v in [
+                    c.density, c.height, c.leaf, c.wood, c.root, c.store, c.age, c.shielded,
+                ] {
                     write(v.to_bits());
                 }
             }
@@ -351,7 +389,14 @@ impl Vegetation {
 
     /// Plants one lineage of a genome in each of `cells` (the player's
     /// seeding tool, and tests), drawing its carbon from the air.
-    pub fn introduce(&mut self, geo: &Geometry, cells: &[CellId], genome: PlantGenome, biomass: f64, now: f64) -> LineageId {
+    pub fn introduce(
+        &mut self,
+        geo: &Geometry,
+        cells: &[CellId],
+        genome: PlantGenome,
+        biomass: f64,
+        now: f64,
+    ) -> LineageId {
         let id = self.registry.insert(genome, None, now);
         for &cell in cells {
             let c = cell as usize;
@@ -365,7 +410,13 @@ impl Vegetation {
     }
 
     /// A young cohort holding `carbon` mol C m⁻² in tissues.
-    fn seedling_cohort(&self, lineage: LineageId, carbon: f64, gravity: f64, ocean: bool) -> Cohort {
+    fn seedling_cohort(
+        &self,
+        lineage: LineageId,
+        carbon: f64,
+        gravity: f64,
+        ocean: bool,
+    ) -> Cohort {
         let g = self.registry.genome(lineage);
         let (leaf, root, wood) = (0.5 * carbon, 0.35 * carbon, 0.15 * carbon);
         // Seedlings start at a size set by the seed.
@@ -381,6 +432,7 @@ impl Vegetation {
             root,
             store: 0.0,
             age: 0.0,
+            shielded: 0.0,
         }
     }
 
@@ -420,20 +472,31 @@ impl Vegetation {
         let month = (((env.start + dt / 2.0) / year).rem_euclid(1.0) * 12.0) as usize % 12;
         let blend = (dt / (year / 12.0)).min(1.0);
         let c = env.climate;
+        let gravity = env.planet.body.gravity();
         for (i, months) in self.clim.iter_mut().enumerate() {
             let cell = i as CellId;
             let ocean = env.terrain.is_ocean(cell);
-            let temp = if ocean { c.temperature[i].max(271.4) } else { c.temperature[i] };
+            let temp = if ocean {
+                c.temperature[i].max(271.4)
+            } else {
+                c.temperature[i]
+            };
             let wet = if ocean || c.lake[i] {
                 1.0
             } else {
                 let w = (c.soil[i] / c.params.soil_capacity).clamp(0.0, 1.0);
                 if temp < 271.15 { 0.1 * w } else { w }
             };
+            let evap = if ocean { 0.0 } else { c.evaporation[i] };
+            let humidity = (c.vapour[i]
+                / saturated_column_water(c.temperature[i], gravity).max(1e-9))
+            .min(1.0);
             let now = Month {
                 temp,
                 wet,
                 light: light[i],
+                evap,
+                humidity,
                 seen: true,
             };
             if !months.iter().any(|m| m.seen) {
@@ -447,13 +510,21 @@ impl Vegetation {
                 m.temp += (temp - m.temp) * blend;
                 m.wet += (wet - m.wet) * blend;
                 m.light += (light[i] - m.light) * blend;
+                m.evap += (evap - m.evap) * blend;
+                m.humidity += (humidity - m.humidity) * blend;
             }
         }
     }
 
     /// Colonies of sticky, specialised photosynthetic cells may become
     /// multicellular producers (design §6.2).
-    fn graduate(&mut self, env: &Environment, life: &mut Biosphere, geologic_years: f64, multiplier: f64) {
+    fn graduate(
+        &mut self,
+        env: &Environment,
+        life: &mut Biosphere,
+        geologic_years: f64,
+        multiplier: f64,
+    ) {
         let p = self.params.graduation_rate * geologic_years * multiplier;
         if p <= 0.0 {
             return;
@@ -525,7 +596,11 @@ impl Vegetation {
             })
             .collect();
         let air_oxygen = atm.o2 / 0.21;
-        let crossing: Vec<f64> = geo.area.iter().map(|a| (SEED_RANGE / a.sqrt()).min(1.0)).collect();
+        let crossing: Vec<f64> = geo
+            .area
+            .iter()
+            .map(|a| (SEED_RANGE / a.sqrt()).min(1.0))
+            .collect();
         let ctx = YearContext {
             crossing: &crossing,
             registry: &self.registry,
@@ -533,9 +608,11 @@ impl Vegetation {
             ocean,
             habitat: &habitat,
             co2_factor: atm.co2 / (atm.co2 + CO2_HALF),
+            co2_fraction: atm.co2 / atm.pressure_bar().max(1e-9),
+            pressure: atm.pressure(),
             co2_cap: 0.5 * atm.co2 * mpb / planet_area,
             // Without an ozone layer, UV scorches anything on land.
-            uv: 1.0 / (1.0 + air_oxygen / 0.01),
+            uv: uv_exposure(air_oxygen),
             gravity: planet.relative_gravity(),
             mutation: self.params.mutation_rate * mutation_multiplier,
             seed: self.seed,
@@ -549,7 +626,9 @@ impl Vegetation {
             .zip(self.litter_n.par_iter_mut())
             .zip(pools.par_iter_mut())
             .enumerate()
-            .map(|(i, (((cohorts, litter), litter_n), pool))| grow_cell(&ctx, i, cohorts, litter, litter_n, pool))
+            .map(|(i, (((cohorts, litter), litter_n), pool))| {
+                grow_cell(&ctx, i, cohorts, litter, litter_n, pool)
+            })
             .collect();
         let gravity = ctx.gravity;
 
@@ -565,10 +644,15 @@ impl Vegetation {
             gpp += out.gpp * a;
             npp += out.npp * a;
             incoming[i].extend(out.seeds_local);
-            for (parent, genome, count, carbon) in out.mutants {
-                let serial = self.registry.get(parent).map(|r| r.serial);
-                let id = self.registry.insert(genome, serial, now);
-                incoming[i].push((id, count, carbon));
+            for (ci, genome) in out.mutants {
+                let parent = &mut self.cells[i][ci];
+                let serial = self.registry.get(parent.lineage).map(|r| r.serial);
+                let mut child = parent.clone();
+                parent.scale(0.9);
+                child.scale(0.1);
+                child.lineage = self.registry.insert(genome, serial, now);
+                child.shielded = SHIELD_YEARS;
+                self.cells[i].push(child);
             }
             let neighbours = env.grid.neighbours(i as CellId);
             let share = 1.0 / neighbours.len() as f64;
@@ -590,7 +674,10 @@ impl Vegetation {
             .zip(incoming.into_par_iter())
             .enumerate()
             .for_each(|(i, (((cohorts, litter), litter_n), seeds))| {
-                sow(registry, &clim[i], ocean[i], habitat[i], gravity, cohorts, litter, litter_n, seeds);
+                sow(
+                    registry, &clim[i], ocean[i], habitat[i], gravity, cohorts, litter, litter_n,
+                    seeds,
+                );
             });
         for c in 0..self.cells.len() {
             self.merge_cohorts(c);
@@ -644,23 +731,40 @@ impl Vegetation {
             let small = cohorts.remove(b);
             absorb(&mut cohorts[a], small);
         }
+        // Still too many: the two most similar lineages merge (the smaller into
+        // the larger), so genuinely different newcomers keep a place.
         while cohorts.len() > COHORTS {
-            let k = (0..cohorts.len())
-                .min_by(|&a, &b| cohorts[a].biomass().total_cmp(&cohorts[b].biomass()).then(a.cmp(&b)))
-                .unwrap();
-            let small = cohorts.remove(k);
-            let g = registry.genome(small.lineage);
-            let j = (0..cohorts.len())
-                .min_by(|&a, &b| {
-                    let d = |x: &Cohort| {
-                        g.distance(registry.genome(x.lineage)) + (x.height / small.height).ln().abs()
-                    };
-                    d(&cohorts[a]).total_cmp(&d(&cohorts[b])).then(a.cmp(&b))
-                })
-                .unwrap();
-            absorb(&mut cohorts[j], small);
+            let mut best = (0, 1, f64::MAX);
+            let all_shielded = cohorts.iter().filter(|c| c.shielded <= 0.0).count() < 2;
+            for a in 0..cohorts.len() {
+                for b in a + 1..cohorts.len() {
+                    if !all_shielded && (cohorts[a].shielded > 0.0 || cohorts[b].shielded > 0.0) {
+                        continue;
+                    }
+                    let d = registry
+                        .genome(cohorts[a].lineage)
+                        .distance(registry.genome(cohorts[b].lineage))
+                        + (cohorts[a].height / cohorts[b].height).ln().abs();
+                    if d < best.2 {
+                        best = (a, b, d);
+                    }
+                }
+            }
+            let (a, b, _) = best;
+            let (keep, gone) = if cohorts[a].biomass() >= cohorts[b].biomass() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let small = cohorts.remove(gone);
+            let keep = if gone < keep { keep - 1 } else { keep };
+            absorb(&mut cohorts[keep], small);
         }
-        cohorts.sort_by(|a, b| b.height.total_cmp(&a.height).then(a.lineage.cmp(&b.lineage)));
+        cohorts.sort_by(|a, b| {
+            b.height
+                .total_cmp(&a.height)
+                .then(a.lineage.cmp(&b.lineage))
+        });
     }
 
     fn census(&mut self, env: &Environment, gpp: f64, npp: f64) {
@@ -727,7 +831,11 @@ impl Vegetation {
 /// combined wood per individual.
 fn absorb(a: &mut Cohort, b: Cohort) {
     let wood_per = (a.wood + b.wood) / (a.density + b.density).max(1e-30);
-    let ratio = if a.wood > 0.0 && a.density > 0.0 { wood_per / (a.wood / a.density) } else { 1.0 };
+    let ratio = if a.wood > 0.0 && a.density > 0.0 {
+        wood_per / (a.wood / a.density)
+    } else {
+        1.0
+    };
     a.height *= ratio.max(1e-9).powf(1.0 / WOOD_EXPONENT);
     a.density += b.density;
     a.leaf += b.leaf;
@@ -759,7 +867,7 @@ fn grow_cell(
     let decay_rate = if ocean {
         LITTER_DECAY_WATER
     } else {
-        LITTER_DECAY * (0.2 + 0.8 * mean_wet)
+        LITTER_DECAY * mean_wet / (mean_wet + 0.08)
     } * 2f64.powf((mean_temp - 293.15) / 10.0).min(4.0);
     let rot = 1.0 - (-decay_rate).exp();
     let (dc, dn) = (*litter * rot, *litter_n * rot);
@@ -788,7 +896,11 @@ fn grow_cell(
         return out;
     }
     let coef = wood_coefficient(ctx.gravity, ocean);
-    cohorts.sort_by(|a, b| b.height.total_cmp(&a.height).then(a.lineage.cmp(&b.lineage)));
+    cohorts.sort_by(|a, b| {
+        b.height
+            .total_cmp(&a.height)
+            .then(a.lineage.cmp(&b.lineage))
+    });
     let k = cohorts.len();
 
     // --- Light and photosynthesis, month by month -----------------------
@@ -800,46 +912,126 @@ fn grow_cell(
         let g = ctx.registry.genome(c.lineage);
         let root_ratio = c.root / c.leaf.max(1e-12);
         for (m, mo) in months.iter().enumerate() {
-            let f_env = temperature_fitness(g, mo.temp) * if ocean { 1.0 } else { water_fitness(g, mo.wet, root_ratio) };
+            let f_env = temperature_fitness(g, mo.temp)
+                * if ocean {
+                    1.0
+                } else {
+                    water_fitness(g, mo.wet, root_ratio)
+                };
             // Deciduous plants drop leaves when a month isn't worth it.
             let good = ((f_env - 0.1) / 0.2).clamp(0.0, 1.0);
             leaf_on[ci][m] = 1.0 - g.deciduous as f64 * (1.0 - good);
+            // Leaves kept through a drought lose water they can't replace:
+            // their vessels fail and they die back.
             if !ocean && water_fitness(g, mo.wet, root_ratio) < 0.05 {
-                dry_months[ci] += 1.0;
+                dry_months[ci] += leaf_on[ci][m] * (1.0 - g.drought_tolerance as f64);
             }
         }
     }
+    // Foliage sits in crowns: a cohort whose crowns cover a share of the
+    // ground packs its leaves into that share, so sparse plants shade
+    // themselves and leave gaps for the plants below.
+    let crown_cover: Vec<f64> = cohorts
+        .iter()
+        .map(|c| (c.density * crown_area(c.height) / habitat).clamp(1e-9, 1.0))
+        .collect();
+    let lake = !ocean && mean_wet >= 0.99;
+    let mut leaf_gain = vec![0.0; k];
+    let mut leaf_cost = vec![0.0; k];
+    let mut month_gpp = vec![0.0; k];
+    let mut month_gain = vec![0.0; k];
     for m in 0..12 {
         let mo = &months[m];
         let light = if ocean { 0.5 * mo.light } else { mo.light };
-        let saturation = 1.0 / (1.0 + light / LIGHT_SATURATION);
-        let mut above = 0.0;
+        let mut transmitted = 1.0;
         for (ci, c) in cohorts.iter().enumerate() {
             let g = ctx.registry.genome(c.lineage);
-            let lai = c.leaf * SLA / habitat * leaf_on[ci][m];
-            let absorbed = (-EXTINCTION * above).exp() * (1.0 - (-EXTINCTION * lai).exp());
-            above += lai;
+            let on = leaf_on[ci][m];
+            let lai_in_crown = c.leaf * SLA / habitat * on / crown_cover[ci];
+            let intercepted = crown_cover[ci] * (1.0 - (-EXTINCTION * lai_in_crown).exp());
+            // Light on this cohort's leaves while the sun is up (about twice
+            // the 24-hour mean): on average through the crown, and at its base.
+            let kl = EXTINCTION * lai_in_crown;
+            let within = if kl > 1e-6 {
+                (1.0 - (-kl).exp()) / kl
+            } else {
+                1.0
+            };
+            let daylight = 2.0 * light * transmitted;
+            let on_leaves = daylight * within;
+            let at_base = daylight * (-kl).exp();
+            // Sunlit leaves saturate; shaded ones don't.
+            let saturation = 1.0 / (1.0 + on_leaves / LIGHT_SATURATION);
+            let base_saturation = 1.0 / (1.0 + at_base / LIGHT_SATURATION);
             let root_ratio = c.root / c.leaf.max(1e-12);
             let f_t = temperature_fitness(g, mo.temp);
-            let f_w = if ocean { 1.0 } else { water_fitness(g, mo.wet, root_ratio) };
+            let f_w = if ocean {
+                1.0
+            } else {
+                water_fitness(g, mo.wet, root_ratio)
+            };
             let habitat_fit = if ocean {
                 1.0 - 0.6 * g.land as f64
             } else {
                 g.land as f64
             };
-            gpp[ci] += light * month_seconds * absorbed * LIGHT_USE * saturation * f_t * f_w
+            // Carbon per joule of light reaching this layer (before saturation).
+            let efficiency = month_seconds
+                * LIGHT_USE
+                * f_t
+                * f_w
                 * ctx.co2_factor
                 * habitat_fit
-                * (1.0 - 0.3 * g.drought_tolerance as f64)
-                * habitat;
-            let q10 = 2f64.powf((mo.temp - 293.15) / 10.0).min(8.0);
-            upkeep[ci] += (c.leaf * LEAF_UPKEEP * leaf_on[ci][m].max(0.1)
+                * (1.0 - 0.3 * g.drought_tolerance as f64);
+            month_gpp[ci] = light * transmitted * intercepted * efficiency * saturation * habitat;
+            // What one more mol of leaf carbon would earn at the crown's base.
+            month_gain[ci] = light
+                * transmitted
+                * EXTINCTION
+                * (-kl).exp()
+                * SLA
+                * on
+                * efficiency
+                * base_saturation;
+            transmitted *= 1.0 - intercepted;
+            // Respiration acclimates: it is set relative to the temperature the
+            // plant is adapted to, and leaves build (and so respire for) only
+            // as much photosynthetic machinery as their light can use.
+            let q10 = 2f64.powf((mo.temp - g.temp_optimum as f64) / 10.0).min(8.0);
+            let capacity = |irradiance: f64| (0.2 + 0.8 * irradiance / LIGHT_SATURATION).min(1.0);
+            upkeep[ci] += (c.leaf * LEAF_UPKEEP * capacity(on_leaves) * on.max(0.1)
                 + c.root * ROOT_UPKEEP
                 + c.wood * WOOD_UPKEEP)
                 * q10
                 / 12.0;
+            leaf_cost[ci] += LEAF_UPKEEP * capacity(at_base) * on.max(0.1) * q10 / 12.0;
+        }
+        // Pores that let CO₂ in let water out. On land, the canopy can fix
+        // only as much carbon as the water it transpires allows, at an
+        // efficiency set by the air's dryness and its CO₂.
+        if !ocean && !lake {
+            let canopy = 1.0 - transmitted;
+            let transpired = mo.evap.max(0.0) * month_seconds * canopy * habitat;
+            let allowed = transpired
+                * water_use_efficiency(ctx.co2_fraction, mo.temp, mo.humidity, ctx.pressure);
+            let wanted: f64 = month_gpp.iter().sum();
+            if wanted > allowed {
+                let f = allowed / wanted;
+                month_gpp.iter_mut().for_each(|x| *x *= f);
+                month_gain.iter_mut().for_each(|x| *x *= f);
+            }
+        }
+        for ci in 0..k {
+            gpp[ci] += month_gpp[ci];
+            leaf_gain[ci] += month_gain[ci];
         }
     }
+    // A leaf also has to be replaced when it falls.
+    for (ci, c) in cohorts.iter().enumerate() {
+        let d = ctx.registry.genome(c.lineage).deciduous as f64;
+        leaf_cost[ci] += (d + (1.0 - d) / 3.0) * (1.0 + GROWTH_COST);
+    }
+    // Numerical guard: a year can't take more than half the air's CO₂.
     let total_gpp: f64 = gpp.iter().sum();
     if total_gpp > ctx.co2_cap {
         let f = ctx.co2_cap / total_gpp;
@@ -886,17 +1078,41 @@ fn grow_cell(
             continue;
         }
         let build = spare / (1.0 + GROWTH_COST);
-        let mature = c.height >= 0.6 * g.max_height as f64;
-        let seeds = if mature { g.seed_share as f64 * build } else { 0.0 };
+        let mature = c.height >= MATURE_SHARE * g.max_height as f64;
+        let seeds = if mature {
+            g.seed_share as f64 * build
+        } else {
+            0.0
+        };
         let (fl, fr, fw) = g.allocation();
         let mut tissue = build - seeds;
-        // Crowns hold only so much foliage.
-        let crown_cover = (c.density * crown_area(c.height) / 1.0).min(1.0) * habitat;
-        let leaf_cap = MAX_CROWN_LAI / SLA * crown_cover.max(1e-6);
-        let mut leaf = (tissue * fl).min((leaf_cap - c.leaf).max(0.0));
-        let mut root = tissue * fr;
-        let mut wood = tissue * fw;
-        let spill = tissue * fl - leaf;
+        // Leaves first, up to the canopy depth where the lowest leaf just
+        // pays for its keep: light fades as e^(−k·LAI), so that depth lies
+        // ln(gain/cost)/k below the current base of the crown.
+        let deeper = if leaf_gain[ci] > leaf_cost[ci] {
+            (leaf_gain[ci] / leaf_cost[ci]).ln() / EXTINCTION
+        } else {
+            0.0
+        };
+        let wanted_leaf = deeper * crown_cover[ci] * habitat / SLA;
+        let mut leaf = wanted_leaf.min(tissue * LEAF_PRIORITY);
+        // Roots keep pace with leaves in the plant's own balance (water and
+        // nutrients for the foliage)...
+        let wanted_root = (fr / fl * (c.leaf + leaf) - c.root).max(0.0);
+        let mut root = wanted_root.min(tissue - leaf);
+        // ...and the rest builds wood, in the genome's proportion to further
+        // leaf and root growth.
+        let rest = tissue - leaf - root;
+        let mut wood = rest * fw;
+        leaf += rest
+            * fl
+            * if leaf_gain[ci] > leaf_cost[ci] {
+                1.0
+            } else {
+                0.0
+            };
+        root += rest * fr;
+        let spill = tissue - leaf - root - wood;
         // Beyond full height, wood isn't needed: put it into seeds or roots.
         let full = c.density * coef * (g.max_height as f64).powf(WOOD_EXPONENT);
         let wood_room = (full - c.wood).max(0.0);
@@ -952,13 +1168,21 @@ fn grow_cell(
             1.0
         };
         let p_need = need_n[ci] * P_PER_N;
-        let p_ratio = if p_need > 0.0 { (avail_p * share / p_need).min(1.0) } else { 1.0 };
+        let p_ratio = if p_need > 0.0 {
+            (avail_p * share / p_need).min(1.0)
+        } else {
+            1.0
+        };
         let ratio = n_ratio.min(p_ratio);
         let fixed_share = 1.0 - (n_from_soil / (need_n[ci] * ratio).max(1e-30)).min(1.0);
         let full_cost = (l + r + w + s) * ratio * (1.0 + GROWTH_COST)
             + need_n[ci] * ratio * fixed_share * FIXATION_COST;
         // Fixing nitrogen can cost more sugar than is spare: grow less.
-        let ratio = if full_cost > c.store { ratio * c.store / full_cost } else { ratio };
+        let ratio = if full_cost > c.store {
+            ratio * c.store / full_cost
+        } else {
+            ratio
+        };
         let (l, r, w, s) = (l * ratio, r * ratio, w * ratio, s * ratio);
         let n_used = need_n[ci] * ratio;
         let fixed = n_used * fixed_share;
@@ -984,15 +1208,9 @@ fn grow_cell(
             let count = s / g.seed_mass as f64;
             let away = g.dispersal as f64 * ctx.crossing[i];
             // Seed N travels with the seeds (SEED_CN), as carbon below.
-            if rng.chance((1.0 - (-ctx.mutation).exp()).min(1.0)) {
-                let mutant = g.mutant(&mut rng);
-                out.mutants.push((c.lineage, mutant, 0.2 * count, 0.2 * s));
-                out.seeds_local.push((c.lineage, 0.8 * count * (1.0 - away), 0.8 * s * (1.0 - away)));
-                out.seeds_out.push((c.lineage, 0.8 * count * away, 0.8 * s * away));
-            } else {
-                out.seeds_local.push((c.lineage, count * (1.0 - away), s * (1.0 - away)));
-                out.seeds_out.push((c.lineage, count * away, s * away));
-            }
+            out.seeds_local
+                .push((c.lineage, count * (1.0 - away), s * (1.0 - away)));
+            out.seeds_out.push((c.lineage, count * away, s * away));
         }
     }
 
@@ -1002,7 +1220,8 @@ fn grow_cell(
         let g = ctx.registry.genome(c.lineage);
         c.age += 1.0;
         if c.density > 0.0 {
-            c.height = height_from_wood(c.wood / c.density, coef).clamp(0.002, (g.max_height as f64).max(0.002));
+            c.height = height_from_wood(c.wood / c.density, coef)
+                .clamp(0.002, (g.max_height as f64).max(0.002));
         }
         // Crowns can't overlap more than the ground allows.
         let cover = c.density * crown_area(c.height) / habitat;
@@ -1018,6 +1237,7 @@ fn grow_cell(
         if frost > 0.0 {
             leaf_loss += (0.1 * frost).min(1.0) * (1.0 - d);
         }
+        leaf_loss += 0.25 * dry_months[ci];
         let leaf_drop = c.leaf * leaf_loss.min(1.0);
         let root_drop = c.root * (1.0 - (-0.7f64).exp());
         let wood_drop = c.wood * (1.0 - (-0.02f64).exp());
@@ -1053,13 +1273,22 @@ fn grow_cell(
             mortality += 0.3 * g.land as f64;
         } else {
             mortality += 4.0 * ctx.uv + 0.8 * (1.0 - g.land as f64).powi(2);
-            mortality += 0.05 * dry_months[ci] * (1.0 - g.drought_tolerance as f64);
         }
         let f = 1.0 - (-mortality).exp();
         to_litter(c.biomass() * f, c.nitrogen() * f);
         c.scale(1.0 - f);
     }
     cohorts.retain(|c| c.density > 1e-12 && c.biomass() > 1e-12);
+
+    // --- Mutation: now and then, part of a breeding population differs ----
+    let p = (1.0 - (-ctx.mutation).exp()).min(1.0);
+    for (ci, c) in cohorts.iter_mut().enumerate() {
+        c.shielded = (c.shielded - 1.0).max(0.0);
+        let g = ctx.registry.genome(c.lineage);
+        if c.height >= MATURE_SHARE * g.max_height as f64 && rng.chance(p) {
+            out.mutants.push((ci, g.mutant(&mut rng)));
+        }
+    }
     out
 }
 
@@ -1080,8 +1309,15 @@ fn sow(
     if seeds.is_empty() {
         return;
     }
-    let canopy: f64 = cohorts.iter().map(|c| c.leaf * SLA).sum::<f64>() / habitat.max(1e-9);
-    let ground_light = (-EXTINCTION * canopy).exp();
+    // Light reaching the ground through every layer of crowns.
+    let ground_light: f64 = cohorts
+        .iter()
+        .map(|c| {
+            let cover = (c.density * crown_area(c.height) / habitat.max(1e-9)).clamp(1e-9, 1.0);
+            let lai_in_crown = c.leaf * SLA / habitat.max(1e-9) / cover;
+            1.0 - cover * (1.0 - (-EXTINCTION * lai_in_crown).exp())
+        })
+        .product();
     let coef = wood_coefficient(gravity, ocean);
     for (id, count, carbon) in seeds {
         if count <= 0.0 || carbon <= 0.0 {
@@ -1092,22 +1328,30 @@ fn sow(
         let fit: f64 = months
             .iter()
             .map(|m| {
-                temperature_fitness(g, m.temp) * if ocean { 1.0 } else { water_fitness(g, m.wet, 1.0) }
+                temperature_fitness(g, m.temp)
+                    * if ocean {
+                        1.0
+                    } else {
+                        water_fitness(g, m.wet, 1.0)
+                    }
             })
             .sum::<f64>()
             / 12.0;
-        let habitat_fit = if ocean { 1.0 - g.land as f64 } else { (g.land as f64).powi(2) };
+        let habitat_fit = if ocean {
+            1.0 - g.land as f64
+        } else {
+            (g.land as f64).powi(2)
+        };
         let shade = g.seed_mass as f64 / (g.seed_mass as f64 + 1e-3);
         let p = if habitat > 0.0 {
             0.05 * fit * habitat_fit * (ground_light + (1.0 - ground_light) * shade)
         } else {
             0.0
         };
-        // Room: seedlings can cover at most half the light gaps.
         let per = (g.seed_mass as f64 * 0.15).max(1e-12);
         let h0 = height_from_wood(per, coef).clamp(0.002, (g.max_height as f64).max(0.002));
-        let room = 0.5 * ground_light.max(0.05) * habitat / crown_area(h0);
-        let recruits = (count * p).min(room);
+        // Crowding is left to shade and self-thinning.
+        let recruits = count * p;
         let established = (recruits * g.seed_mass as f64 * 0.8).min(carbon);
         if established <= 0.0 {
             *litter += carbon;
@@ -1124,14 +1368,22 @@ fn sow(
             root,
             store: 0.0,
             age: 0.0,
+            shielded: 0.0,
         };
         // Seeds are richer in N than seedlings: the rest goes to the litter.
         *litter += carbon - established;
         *litter_n += seed_n - cohort.nitrogen().min(seed_n);
-        if let Some(existing) = cohorts.iter_mut().find(|c| c.lineage == id && c.height < 2.0 * h0) {
+        if let Some(existing) = cohorts
+            .iter_mut()
+            .find(|c| c.lineage == id && c.height < 2.0 * h0)
+        {
             absorb(existing, cohort);
-        } else {
+        } else if cohorts.len() < COHORTS || cohorts.iter().any(|c| c.lineage == id) {
             cohorts.push(cohort);
+        } else {
+            // A newcomer with nowhere to take root.
+            *litter += established;
+            *litter_n += cohort.nitrogen();
         }
     }
 }
@@ -1145,6 +1397,9 @@ mod tests {
             temp,
             wet,
             light,
+            // Evapotranspiration follows soil water (≈ 700 mm a year when moist).
+            evap: 2.5e-5 * wet,
+            humidity: 0.4 + 0.4 * wet,
             seen: true,
         }; 12]
     }
@@ -1175,6 +1430,7 @@ mod tests {
                     root: 0.03,
                     store: 0.0,
                     age: 0.0,
+                    shielded: 0.0,
                 });
             }
             let mut pool = [0.0; POOLS];
@@ -1204,6 +1460,8 @@ mod tests {
                     habitat: &[1.0],
                     crossing: &[1.0],
                     co2_factor: 4e-4 / (4e-4 + CO2_HALF),
+                    co2_fraction: 4e-4,
+                    pressure: 1.0e5,
                     co2_cap: 1e9,
                     uv: 0.0,
                     gravity: 1.0,
@@ -1211,10 +1469,27 @@ mod tests {
                     seed: 1,
                     tick: y,
                 };
-                let out = grow_cell(&ctx, 0, &mut self.cohorts, &mut self.litter, &mut self.litter_n, &mut self.pool);
+                let out = grow_cell(
+                    &ctx,
+                    0,
+                    &mut self.cohorts,
+                    &mut self.litter,
+                    &mut self.litter_n,
+                    &mut self.pool,
+                );
                 self.co2 += out.co2;
                 let seeds: Vec<_> = out.seeds_local.into_iter().chain(out.seeds_out).collect();
-                sow(&self.registry, &self.clim[0], false, 1.0, 1.0, &mut self.cohorts, &mut self.litter, &mut self.litter_n, seeds);
+                sow(
+                    &self.registry,
+                    &self.clim[0],
+                    false,
+                    1.0,
+                    1.0,
+                    &mut self.cohorts,
+                    &mut self.litter,
+                    &mut self.litter_n,
+                    seeds,
+                );
             }
         }
 
@@ -1235,7 +1510,11 @@ mod tests {
         p.run(30);
         assert!(p.lai() > 1.0, "grassland should close: LAI {}", p.lai());
         let c1 = p.carbon();
-        assert!((c1 + p.co2 - c0).abs() < 1e-9 * c1.max(1.0), "carbon {c0} → {c1}, air {}", p.co2);
+        assert!(
+            (c1 + p.co2 - c0).abs() < 1e-9 * c1.max(1.0),
+            "carbon {c0} → {c1}, air {}",
+            p.co2
+        );
         let n1 = p.nitrogen();
         assert!((n1 - n0).abs() < 1e-9 * n0, "nitrogen {n0} → {n1}");
     }
@@ -1248,13 +1527,21 @@ mod tests {
         for p in [&mut wet, &mut dry, &mut ice] {
             p.run(30);
         }
-        assert!(dry.lai() < 0.1 * wet.lai(), "desert {} vs wet {}", dry.lai(), wet.lai());
+        assert!(
+            dry.lai() < 0.1 * wet.lai(),
+            "desert {} vs wet {}",
+            dry.lai(),
+            wet.lai()
+        );
         assert!(ice.lai() < 0.05 * wet.lai());
     }
 
     #[test]
     fn trees_overtop_grass_where_both_can_grow() {
-        let mut p = Plot::new(&[PlantGenome::grass(), PlantGenome::tree()], climate(297.0, 0.9, 110.0));
+        let mut p = Plot::new(
+            &[PlantGenome::grass(), PlantGenome::tree()],
+            climate(297.0, 0.9, 110.0),
+        );
         p.run(150);
         let by = |form: GrowthForm| -> f64 {
             p.cohorts
@@ -1263,9 +1550,57 @@ mod tests {
                 .map(Cohort::biomass)
                 .sum()
         };
-        assert!(by(GrowthForm::Tree) > by(GrowthForm::Herb), "trees {} grass {}", by(GrowthForm::Tree), by(GrowthForm::Herb));
+        assert!(
+            by(GrowthForm::Tree) > by(GrowthForm::Herb),
+            "trees {} grass {}",
+            by(GrowthForm::Tree),
+            by(GrowthForm::Herb)
+        );
         let tallest = p.cohorts.iter().map(|c| c.height).fold(0.0, f64::max);
         assert!(tallest > 8.0, "tallest {tallest}");
+    }
+
+    #[test]
+    fn taller_variants_take_the_canopy() {
+        for (light, wet) in [(100.0, 0.9), (60.0, 0.5), (40.0, 0.3)] {
+            let mut short = PlantGenome::grass();
+            short.max_height = 0.3;
+            short.wood_share = 0.15;
+            let mut tall = short.clone();
+            tall.max_height = 0.6;
+            let mut p = Plot::new(&[short, tall], climate(293.0, wet, light));
+            p.run(150);
+            let by = |l: u32| -> f64 {
+                p.cohorts
+                    .iter()
+                    .filter(|c| c.lineage == l)
+                    .map(Cohort::biomass)
+                    .sum()
+            };
+            let leaf = |l: u32| -> f64 {
+                p.cohorts
+                    .iter()
+                    .filter(|c| c.lineage == l)
+                    .map(|c| c.leaf)
+                    .sum()
+            };
+            // The taller variant holds the canopy; in bright light the short one
+            // can persist beneath it as a shade-tolerant understory.
+            assert!(
+                leaf(1) > leaf(0),
+                "light {light}: leaves short {} tall {}",
+                leaf(0),
+                leaf(1)
+            );
+            if light <= 60.0 {
+                assert!(
+                    by(1) > 5.0 * by(0).max(0.0),
+                    "light {light}: short {} tall {}",
+                    by(0),
+                    by(1)
+                );
+            }
+        }
     }
 
     #[test]

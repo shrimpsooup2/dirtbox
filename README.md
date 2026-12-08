@@ -10,8 +10,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 
 ## Status
 
-Phases 0 (foundations), 1 (planet and climate) and 2 (chemistry and the microbial era)
-are done.
+Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era) and 3
+(multicellularity and producers) are done.
 
 | Crate | What it does |
 |---|---|
@@ -20,6 +20,7 @@ are done.
 | `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; seven presets; noise terrain, vents and terraforming brushes |
 | `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, rivers and lakes, climate zones, optional carbon cycle |
 | `crates/chemistry` | Dissolved pools, microbial genomes with eight metabolic pathways, strain fields, metabolism, dispersal, mutation, milestones |
+| `crates/organism` | Multicellular producers: plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution |
 | `crates/sim` | The world (planet, terrain, climate, life), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
 | `crates/hw` | Hardware detection, calibration benchmark, population-budget recommendation |
 | `crates/cli` | The `dirtbox` command-line tool |
@@ -39,7 +40,15 @@ anaerobes, and may or may not fill the air. The tests check that bacteria spread
 metabolisms evolve, oxygenic photosynthesis raises O₂, methanogens make methane, carbon
 is conserved exactly and runs replay bit for bit.
 
-Next: Phase 3 (multicellularity and producers).
+Colonies of sticky, specialised photosynthetic cells can become multicellular producers.
+Plants are cohorts in every cell: light filters down through crowns, carbon costs water
+(more in dry air, less with more CO₂), shade leaves are cheap, wood costs more on heavy
+worlds, and seeds spread to the next cell. Seeded on modern Earth, forests fill the humid
+zones, grass the margins, and deserts and ice stay bare; forests darken the land and draw
+down CO₂. From short herbs, tall plants evolve where canopies are dense. Land plants need an
+ozone layer first.
+
+Next: Phase 4 (motile bodies and metabolism).
 
 ## Build and run
 
@@ -54,6 +63,7 @@ cargo run --release -- hwinfo
 cargo run --release -- climate --preset earth --years 8   # run a climate headless, print zonal means
 cargo run --release -- life --years 60              # run the microbial era headless (Early Earth)
 cargo run --release -- life --until oxygenic --structural 5   # fast-forward to a milestone
+cargo run --release -- life --preset earth --plants mix --years 15   # plant modern Earth and watch
 cargo run --release -p dirtbox-viewer               # the 3D globe
 ```
 
@@ -62,11 +72,15 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
 - Drag to rotate, scroll or pinch to zoom, click a cell to select it.
 - **View** tab: overlays (satellite, elevation, temperature, rain, wind, clouds, snow and
   ice, rivers, climate zones, sunlight, biomass, main metabolism, diversity, dissolved
-  oxygen, organic food, nutrients), wind arrows, relief exaggeration.
+  oxygen, organic food, nutrients, plant leaf cover, canopy height, growth form), wind
+  arrows, relief exaggeration. The satellite view greens with vegetation.
 - **Life** tab: the biosphere's numbers, which metabolisms exist and when they appeared,
   the most common strains, an event log, a button to seed base bacteria, and
   **fast forward** to a milestone (e.g. oxygenic photosynthesis or oxygen in the air).
   Selecting a cell lists the strains living there; hover one for its genome.
+  A **Plants** section shows plant carbon, cover, forests, growth forms and the most common
+  lineages, a plant time-lapse slider, and a god tool to plant moss, grass or trees on all
+  land. Selecting a cell lists its plant cohorts.
 - **Planet** tab: edit the star, orbit, tilt, rotation, size and atmosphere live.
 - **Terraform** tab: turn the brush on, then left-drag to raise, lower, smooth or
   flatten (right-drag rotates). The sea-level slider floods or drains the planet.

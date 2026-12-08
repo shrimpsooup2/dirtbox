@@ -53,7 +53,8 @@ impl PlantGenome {
             temp_tolerance: g.temp_tolerance.max(8.0),
             frost_hardiness: 2.0,
             drought_tolerance: (0.3 * g.dormancy).min(1.0),
-            nitrogen_fixing: (g.efficiency(Module::NitrogenFixation) as f32 * g.differentiation).min(1.0),
+            nitrogen_fixing: (g.efficiency(Module::NitrogenFixation) as f32 * g.differentiation)
+                .min(1.0),
             land: if on_land { 0.3 } else { 0.0 },
         }
     }
@@ -121,7 +122,11 @@ impl PlantGenome {
 
     /// Allocation weights normalised to sum to 1: (leaf, root, wood).
     pub fn allocation(&self) -> (f64, f64, f64) {
-        let (l, r, w) = (self.leaf_share as f64, self.root_share as f64, self.wood_share as f64);
+        let (l, r, w) = (
+            self.leaf_share as f64,
+            self.root_share as f64,
+            self.wood_share as f64,
+        );
         let t = (l + r + w).max(1e-9);
         (l / t, r / t, w / t)
     }
@@ -152,7 +157,8 @@ impl PlantGenome {
         for _ in 0..changes {
             let n = |rng: &mut Rng, sd: f64| (rng.normal() * sd) as f32;
             let unit = |v: f32, rng: &mut Rng| (v + n(rng, 0.06)).clamp(0.0, 1.0);
-            let logn = |v: f32, rng: &mut Rng, sd: f64| (v as f64 * (rng.normal() * sd).exp()) as f32;
+            let logn =
+                |v: f32, rng: &mut Rng, sd: f64| (v as f64 * (rng.normal() * sd).exp()) as f32;
             match rng.below(13) {
                 0 | 1 => g.max_height = logn(g.max_height, rng, 0.25).clamp(0.003, 120.0),
                 2 => g.leaf_share = unit(g.leaf_share, rng).max(0.02),

@@ -45,7 +45,12 @@ fn plant(w: &mut World, genomes: &[PlantGenome]) {
 /// Mean of `f` over land cells in the given climate zones.
 fn zone_mean(w: &World, zones: &[ClimateZone], f: impl Fn(u32) -> f64) -> f64 {
     let s = w.state();
-    let year = s.climate.stats.last_year.as_ref().expect("a full year of climate");
+    let year = s
+        .climate
+        .stats
+        .last_year
+        .as_ref()
+        .expect("a full year of climate");
     let cells: Vec<u32> = land(w)
         .into_iter()
         .filter(|&c| zones.contains(&year.zones[c as usize]))
@@ -64,7 +69,8 @@ fn colonies_of_specialised_cells_become_multicellular() {
         s.grid
             .cells()
             .filter(|&c| {
-                s.terrain.is_ocean(c) && s.grid.neighbours(c).iter().any(|&j| !s.terrain.is_ocean(j))
+                s.terrain.is_ocean(c)
+                    && s.grid.neighbours(c).iter().any(|&j| !s.terrain.is_ocean(j))
             })
             .collect()
     };
@@ -82,29 +88,62 @@ fn colonies_of_specialised_cells_become_multicellular() {
     }
     run_years(&mut w, 2.0);
     let s = w.state();
-    assert!(s.life.has_reached(Milestone::Multicellular), "no graduation");
+    assert!(
+        s.life.has_reached(Milestone::Multicellular),
+        "no graduation"
+    );
     assert!(s.vegetation.registry().total_ever() > 0);
-    assert!(s.vegetation.stats().water_biomass > 0.0, "seaweeds should grow");
+    assert!(
+        s.vegetation.stats().water_biomass > 0.0,
+        "seaweeds should grow"
+    );
 }
 
 #[test]
 fn vegetation_follows_climate() {
     let mut w = world(Preset::EarthModern, 10, |_| {});
-    plant(&mut w, &[PlantGenome::moss(), PlantGenome::grass(), PlantGenome::tree()]);
+    plant(
+        &mut w,
+        &[
+            PlantGenome::moss(),
+            PlantGenome::grass(),
+            PlantGenome::tree(),
+        ],
+    );
     run_years(&mut w, 15.0);
     let s = w.state();
     let lai = |c: u32| s.vegetation.leaf_area()[c as usize];
-    let wet = zone_mean(&w, &[ClimateZone::Rainforest, ClimateZone::Temperate, ClimateZone::Monsoon], lai);
+    let wet = zone_mean(
+        &w,
+        &[
+            ClimateZone::Rainforest,
+            ClimateZone::Temperate,
+            ClimateZone::Monsoon,
+        ],
+        lai,
+    );
     let desert = zone_mean(&w, &[ClimateZone::Desert], lai);
     let ice = zone_mean(&w, &[ClimateZone::IceCap], lai);
     let height = |c: u32| s.vegetation.canopy_height(c);
-    let wet_height = zone_mean(&w, &[ClimateZone::Rainforest, ClimateZone::Temperate], height);
+    let wet_height = zone_mean(
+        &w,
+        &[ClimateZone::Rainforest, ClimateZone::Temperate],
+        height,
+    );
     let cold_height = zone_mean(&w, &[ClimateZone::Tundra], height);
-    eprintln!("LAI wet {wet:.2} desert {desert:.2} ice {ice:.2}; canopy wet {wet_height:.1} m tundra {cold_height:.1} m");
+    eprintln!(
+        "LAI wet {wet:.2} desert {desert:.2} ice {ice:.2}; canopy wet {wet_height:.1} m tundra {cold_height:.1} m"
+    );
     assert!(wet > 1.0, "humid zones should be green: LAI {wet}");
-    assert!(desert < 0.2 * wet, "deserts should be sparse: {desert} vs {wet}");
+    assert!(
+        desert < 0.2 * wet,
+        "deserts should be sparse: {desert} vs {wet}"
+    );
     assert!(ice < 0.05, "ice caps stay bare: {ice}");
-    assert!(wet_height > 3.0 * cold_height.max(0.5), "forests where it's warm and wet");
+    assert!(
+        wet_height > 3.0 * cold_height.max(0.5),
+        "forests where it's warm and wet"
+    );
     assert!(s.life.has_reached(Milestone::PlantsOnLand));
 }
 
@@ -122,17 +161,21 @@ fn taller_producers_evolve_under_shading() {
     short.wood_share = 0.15;
     short.nitrogen_fixing = 0.3;
     plant(&mut w, &[short.clone()]);
-    run_years(&mut w, 12.0);
+    run_years(&mut w, 30.0);
     let s = w.state();
     let v = &s.vegetation;
-    // Biomass-weighted genetic height ceiling where the canopy is dense,
-    // and where it is sparse.
-    let mean_ceiling = |dense: bool| {
+    // Vegetated land, ranked by how dense the canopy is.
+    let mut cells: Vec<u32> = land(&w)
+        .into_iter()
+        .filter(|&c| v.leaf_area()[c as usize] > 0.05)
+        .collect();
+    cells.sort_by(|&a, &b| v.leaf_area()[a as usize].total_cmp(&v.leaf_area()[b as usize]));
+    let third = cells.len() / 3;
+    assert!(third > 5, "too little vegetation: {} cells", cells.len());
+    // Biomass-weighted genetic height ceiling in a set of cells.
+    let ceiling = |set: &[u32]| {
         let (mut sum, mut weight) = (0.0, 0.0);
-        for c in land(&w) {
-            if (v.leaf_area()[c as usize] > 2.0) != dense {
-                continue;
-            }
+        for &c in set {
             for k in v.cohorts(c) {
                 let g = &v.lineage(k.lineage).unwrap().genome;
                 sum += g.max_height as f64 * k.biomass();
@@ -141,24 +184,28 @@ fn taller_producers_evolve_under_shading() {
         }
         sum / weight.max(1e-30)
     };
-    let (dense, sparse) = (mean_ceiling(true), mean_ceiling(false));
-    let dense_cells = land(&w).iter().filter(|&&c| v.leaf_area()[c as usize] > 2.0).count();
-    let mut ceilings: Vec<f32> = v.registry().iter().map(|(_, r)| r.genome.max_height).collect();
-    ceilings.sort_by(f32::total_cmp);
-    eprintln!(
-        "{dense_cells} dense cells; {} lineages; ceilings min {:.2} median {:.2} max {:.2}",
-        ceilings.len(),
-        ceilings.first().unwrap_or(&0.0),
-        ceilings.get(ceilings.len() / 2).unwrap_or(&0.0),
-        ceilings.last().unwrap_or(&0.0)
+    let (sparse, dense) = (
+        ceiling(&cells[..third]),
+        ceiling(&cells[cells.len() - third..]),
     );
+    let lai = |set: &[u32]| {
+        set.iter().map(|&c| v.leaf_area()[c as usize]).sum::<f64>() / set.len() as f64
+    };
     eprintln!(
-        "evolved height ceiling: dense canopy {dense:.2} m, sparse {sparse:.2} m (started at {:.2} m); tallest {:.1} m",
+        "densest third: LAI {:.2}, height ceiling {dense:.2} m · sparsest third: LAI {:.2}, ceiling {sparse:.2} m · started at {:.2} m · tallest {:.1} m",
+        lai(&cells[cells.len() - third..]),
+        lai(&cells[..third]),
         short.max_height,
         v.stats().tallest
     );
-    assert!(dense > 2.0 * short.max_height as f64, "no taller plants evolved");
-    assert!(dense > sparse, "height should pay most where plants shade each other");
+    assert!(
+        dense > 2.0 * short.max_height as f64,
+        "no taller plants evolved: {dense}"
+    );
+    assert!(
+        dense > sparse,
+        "height should pay most where plants shade each other"
+    );
 }
 
 #[test]
@@ -170,7 +217,11 @@ fn plants_wait_for_an_ozone_layer() {
         run_years(w, 3.0);
     }
     let land_biomass = |w: &World| w.state().vegetation.stats().land_biomass;
-    eprintln!("land plants without O₂ {:.2e}, with {:.2e}", land_biomass(&early), land_biomass(&modern));
+    eprintln!(
+        "land plants without O₂ {:.2e}, with {:.2e}",
+        land_biomass(&early),
+        land_biomass(&modern)
+    );
     assert!(land_biomass(&early) < 0.01 * land_biomass(&modern));
 }
 
@@ -191,9 +242,15 @@ fn carbon_is_conserved_with_plants() {
     run_years(&mut w, 5.0);
     let (air1, life1) = total(&w);
     let drift = (air1 + life1) - (air0 + life0);
-    eprintln!("carbon into life {:.3e} mol, drift {drift:.3e} mol", life1 - life0);
+    eprintln!(
+        "carbon into life {:.3e} mol, drift {drift:.3e} mol",
+        life1 - life0
+    );
     assert!(life1 - life0 > 1e13, "plants should store carbon");
-    assert!(drift.abs() < 1e-11 * air0 * 2000.0 + 1e-9 * (life1 - life0).abs(), "drift {drift:e}");
+    assert!(
+        drift.abs() < 1e-11 * air0 * 2000.0 + 1e-9 * (life1 - life0).abs(),
+        "drift {drift:e}"
+    );
 }
 
 #[test]

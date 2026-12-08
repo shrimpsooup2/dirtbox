@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 
 use dirtbox_chemistry::{Biosphere, Environment, LifeParams, Milestone, MutationRates};
 use dirtbox_climate::{Climate, ClimateParams, StepInputs, StepMode};
-use dirtbox_organism::{PlantGenome, Vegetation, VegetationParams};
 use dirtbox_core::{Calendar, PlanetClock, Rng, SimTime, TimeModel};
 use dirtbox_grid::CellId;
 use dirtbox_grid::GeodesicGrid;
+use dirtbox_organism::{PlantGenome, Vegetation, VegetationParams};
 use dirtbox_planet::{Brush, PlanetParams, Preset, Terrain};
 
 use crate::hash::StateHasher;
@@ -205,7 +205,9 @@ impl WorldState {
         );
         change.apply(&mut self.planet);
         plants.apply(&mut self.planet);
-        self.climate.canopy.copy_from_slice(self.vegetation.leaf_area());
+        self.climate
+            .canopy
+            .copy_from_slice(self.vegetation.leaf_area());
     }
 
     /// Plants one lineage of a producer genome in each of `cells` (seeding
@@ -215,7 +217,9 @@ impl WorldState {
         self.vegetation
             .introduce(self.climate.geometry(), cells, genome, biomass, now);
         self.vegetation.take_pending().apply(&mut self.planet);
-        self.climate.canopy.copy_from_slice(self.vegetation.leaf_area());
+        self.climate
+            .canopy
+            .copy_from_slice(self.vegetation.leaf_area());
     }
 
     /// Plant years per planet year (see `VegetationParams::time_lapse`).

@@ -14,6 +14,7 @@ use dirtbox_chemistry::{Genome, Module, pool};
 use dirtbox_climate::ClimateZone;
 use dirtbox_core::Vec3;
 use dirtbox_grid::GeodesicGrid;
+use dirtbox_organism::GrowthForm;
 use dirtbox_sim::WorldState;
 
 pub type Rgb = [u8; 3];
@@ -136,6 +137,9 @@ pub enum Overlay {
     Oxygen,
     Organics,
     Nutrients,
+    LeafCover,
+    CanopyHeight,
+    GrowthForms,
 }
 
 /// What a strain mainly lives on, for the metabolism map.
@@ -261,7 +265,7 @@ impl Legend {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 20] = [
+    pub const ALL: [Overlay; 23] = [
         Overlay::Satellite,
         Overlay::Elevation,
         Overlay::Temperature,
@@ -274,6 +278,9 @@ impl Overlay {
         Overlay::ClimateZones,
         Overlay::Sunlight,
         Overlay::Latitude,
+        Overlay::LeafCover,
+        Overlay::CanopyHeight,
+        Overlay::GrowthForms,
         Overlay::Biomass,
         Overlay::Metabolism,
         Overlay::Diversity,
@@ -300,9 +307,12 @@ impl Overlay {
             Overlay::Latitude => "Latitude",
             Overlay::CellArea => "Cell area",
             Overlay::Plain => "Plain",
-            Overlay::Biomass => "Life: biomass",
-            Overlay::Metabolism => "Life: main metabolism",
-            Overlay::Diversity => "Life: diversity",
+            Overlay::LeafCover => "Plants: leaf cover",
+            Overlay::CanopyHeight => "Plants: canopy height",
+            Overlay::GrowthForms => "Plants: growth form",
+            Overlay::Biomass => "Microbes: biomass",
+            Overlay::Metabolism => "Microbes: main metabolism",
+            Overlay::Diversity => "Microbes: diversity",
             Overlay::Oxygen => "Water: dissolved oxygen",
             Overlay::Organics => "Water: organic food",
             Overlay::Nutrients => "Water: nutrients",
@@ -324,6 +334,7 @@ impl Overlay {
         let t = &state.terrain;
         let year = c.stats.last_year.as_ref();
         let life = &state.life;
+        let veg = &state.vegetation;
         let air_oxygen = state.planet().atmosphere.o2 / 0.21;
         let saturated = 0.25 * life.params.mixed_layer;
         grid.cells()
@@ -350,6 +361,12 @@ impl Overlay {
                     Overlay::Sunlight => c.insolation[i],
                     Overlay::Latitude => grid.latitude(cell).to_degrees(),
                     Overlay::CellArea => grid.area(cell) * radius_km * radius_km,
+                    Overlay::LeafCover => veg.leaf_area()[i],
+                    Overlay::CanopyHeight => veg.canopy_height(cell),
+                    Overlay::GrowthForms => veg.dominant(cell).map_or(-1.0, |c| {
+                        let g = &veg.lineage(c.lineage).unwrap().genome;
+                        GrowthForm::ALL.iter().position(|&f| f == g.form()).unwrap() as f64
+                    }),
                     // g C per m².
                     Overlay::Biomass => life.biomass(cell) * 12.0,
                     Overlay::Metabolism => life.dominant(cell).map_or(-1.0, |id| {
@@ -386,7 +403,9 @@ impl Overlay {
         match self {
             Overlay::Satellite => (
                 (0..n).map(|i| satellite(state, i)).collect(),
-                Legend::none(if state.life.is_alive() {
+                Legend::none(if state.vegetation.is_alive() {
+                    "How the planet would look from orbit. Plants green the land, darkest where forests stand; dense microbes tint the water."
+                } else if state.life.is_alive() {
                     "How the planet would look from orbit. Dense microbial life tints the water green and darkens the land."
                 } else {
                     "How the planet would look from orbit. No life yet, so the land is bare rock, sand and soil."
@@ -514,6 +533,56 @@ impl Overlay {
                     ),
                 ),
             },
+            Overlay::LeafCover => (
+                (0..n)
+                    .map(|i| {
+                        if ocean[i] {
+                            hex(ZONE_OCEAN)
+                        } else if values[i] <= 0.01 {
+                            empty(false)
+                        } else {
+                            sequential((values[i] / 6.0).sqrt().max(0.04))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "bare",
+                    "LAI 6",
+                    "Leaf area index: square metres of leaves over each square metre of ground.",
+                ),
+            ),
+            Overlay::CanopyHeight => (
+                (0..n)
+                    .map(|i| {
+                        if ocean[i] {
+                            hex(ZONE_OCEAN)
+                        } else if values[i] <= 0.0 {
+                            empty(false)
+                        } else {
+                            sequential(log_scale(values[i], 0.01, 40.0).max(0.04))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential("1 cm", "40 m", "Height of the tallest plants, logarithmic."),
+            ),
+            Overlay::GrowthForms => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.0 {
+                            empty(ocean[i])
+                        } else {
+                            growth_form_colour(GrowthForm::ALL[values[i] as usize])
+                        }
+                    })
+                    .collect(),
+                Legend::categorical(
+                    GrowthForm::ALL
+                        .iter()
+                        .map(|&f| (f.label(), growth_form_colour(f)))
+                        .collect(),
+                    "The growth form holding the most plant carbon in each cell.",
+                ),
+            ),
             Overlay::Biomass => (
                 (0..n)
                     .map(|i| {
@@ -655,6 +724,17 @@ fn log_scale(v: f32, lo: f32, hi: f32) -> f32 {
     (v / lo).ln() / (hi / lo).ln()
 }
 
+/// Categorical hues for growth forms: greens get darker as plants get taller.
+pub fn growth_form_colour(f: GrowthForm) -> Rgb {
+    hex(match f {
+        GrowthForm::Seaweed => 0x3987e5,
+        GrowthForm::Crust => 0xc98500,
+        GrowthForm::Herb => 0x9cc94a,
+        GrowthForm::Shrub => 0x3fa35b,
+        GrowthForm::Tree => 0x1f6b3a,
+    })
+}
+
 /// Cells without life on the life maps: dark water, grey land.
 fn empty(ocean: bool) -> Rgb {
     hex(if ocean { ZONE_OCEAN } else { PLAIN })
@@ -683,6 +763,12 @@ fn satellite(state: &WorldState, i: usize) -> Rgb {
         let ground = lerp(hex(0xc8aa78), hex(0x6e5b48), wet);
         let ground = lerp(ground, hex(0x8c8782), height);
         let ground = lerp(ground, hex(0x4a4a33), life * 0.6);
+        // Plants: grassland light green, forest dark green.
+        let veg = &state.vegetation;
+        let cover = 1.0 - (-0.5 * veg.leaf_area()[i] as f32).exp();
+        let canopy = (veg.canopy_height(cell) as f32 / 15.0).clamp(0.0, 1.0);
+        let green = lerp(hex(0x7d9a46), hex(0x24452a), canopy.sqrt());
+        let ground = lerp(ground, green, cover * 0.95);
         let snow = (c.snow[i] / 60.0).clamp(0.0, 1.0) as f32;
         let ground = lerp(ground, hex(0xf2f4f6), snow);
         // Big rivers show as blue threads.
@@ -713,6 +799,9 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
             return None;
         }
         Overlay::Biomass => format!("{} g C/m²", significant(value)),
+        Overlay::LeafCover => format!("LAI {value:.2}"),
+        Overlay::CanopyHeight => format!("{} m", significant(value)),
+        Overlay::GrowthForms => return None,
         Overlay::Diversity => format!("{value:.1} strains (effective)"),
         Overlay::Oxygen => format!("{}% of saturation", significant(value)),
         Overlay::Organics => format!("{} mol C/m²", significant(value)),
@@ -739,10 +828,17 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
 pub fn significant(v: f32) -> String {
     if v == 0.0 {
         "0".into()
-    } else if v.abs() >= 1000.0 {
+    } else if v.abs() >= 100.0 {
         group(v)
     } else if v.abs() >= 0.01 {
-        format!("{v:.3}")
+        let decimals = if v.abs() >= 10.0 {
+            1
+        } else if v.abs() >= 1.0 {
+            2
+        } else {
+            3
+        };
+        format!("{v:.decimals$}")
             .trim_end_matches('0')
             .trim_end_matches('.')
             .to_string()
@@ -805,6 +901,15 @@ mod tests {
         assert_eq!(wind_from(&grid, 10, east * 5.0), "W");
         assert_eq!(wind_from(&grid, 10, north * -5.0), "N");
         assert_eq!(wind_from(&grid, 10, Vec3::ZERO), "calm");
+    }
+
+    #[test]
+    fn three_significant_figures() {
+        assert_eq!(significant(379.866), "380");
+        assert_eq!(significant(6.461), "6.46");
+        assert_eq!(significant(27.92), "27.9");
+        assert_eq!(significant(0.0526), "0.053");
+        assert_eq!(significant(1234.0), "1,234");
     }
 
     #[test]

@@ -5,9 +5,10 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.5**. Phases 0 (foundations), 1 (planet and climate,
-> plus terraforming) and 2 (chemistry and the microbial era) are done. Phase 3
-> (multicellularity and producers) is next.
+> Status: **design v0.6**. Phases 0 (foundations), 1 (planet and climate,
+> plus terraforming), 2 (chemistry and the microbial era) and 3
+> (multicellularity and producers) are done. Phase 4 (motile bodies and
+> metabolism) is next.
 
 ---
 
@@ -37,6 +38,13 @@ costs for everything it does, and evolves to fit the world you made.
 8. **Detail where you are looking; speed where nothing is happening.** Slow
    stretches such as the microbial era run at a coarse level of detail by
    default. The full-detail version of every stage still exists as an option.
+9. **Fix causes, not symptoms.** When the simulation does something unrealistic,
+   find the missing or wrong mechanism and model it more faithfully; don't add a
+   cap, clamp or fudge factor that hides the result. Plants that grew in deserts
+   needed to pay water for their carbon, not a rainfall cap; thin forests needed
+   shade-acclimated leaves and economic allocation, not a foliage limit. Guards
+   that only keep the numerics sound (never taking more of a pool than exists)
+   are fine, and are labelled as such.
 
 ---
 
@@ -446,6 +454,64 @@ Light per canopy layer gives photosynthesis, limited by water, CO₂, temperatur
 and N. Allocation genes split new growth between leaves, wood, roots, storage,
 defence and reproduction. Seeds disperse by wind, gravity, animals or water.
 
+### 7.6.1 As built in Phase 3
+
+- **Graduation.** Microbes gained a *specialised cells* gene. Sticky cells
+  form mats that hold their place in the light; specialised cells shield
+  nitrogen fixation from oxygen (heterocysts). A colony-forming oxygenic
+  phototroph (stickiness and specialisation ≥ 0.4, oxygenic photosynthesis
+  ≥ 0.2) at colony density becomes a multicellular producer: a mat or
+  seaweed in the water, a crust on land. Its carbon leaves the strain field.
+- **Cohorts.** Up to 10 per cell: one lineage at one size, with individuals
+  per m², height, and carbon in leaves, wood, roots and storage. Lineages
+  live in the same registry type as strains.
+- **A plant year**, driven by the cell's monthly climate over the last planet
+  year:
+  - *Light:* foliage sits in crowns (crown area 1.5·h^1.5 m² per plant);
+    each layer intercepts cover·(1 − e^(−k·LAI in crown)), tallest first.
+    Leaves saturate at their own light, not the canopy top's.
+  - *Photosynthesis:* light-use efficiency × temperature fit × soil water ×
+    CO₂ (half speed at 300 µbar). On land it is co-limited by water: carbon
+    gained per kg transpired is A/E = c_a(1 − c_i/c_a)/(1.6·D), so dry air
+    and low CO₂ make water expensive. Transpiration is the climate's own
+    evapotranspiration under the canopy.
+  - *Respiration* acclimates: it is set relative to the plant's optimal
+    temperature, and leaves respire in proportion to the light they get
+    (shade leaves are cheap), as real canopies do.
+  - *Allocation:* leaves first, down to the depth where the lowest leaf just
+    pays for its upkeep and replacement (ln(gain/cost)/k below the crown
+    base); roots keep the genome's root:leaf balance; the rest builds wood.
+    Height follows wood per plant (4·g·h^3.5 mol C; ×0.1 in water), so tall
+    plants cost more on heavy worlds. Full-grown plants fill gaps clonally.
+  - *Nutrients:* new tissue needs N and P (C:N 25 leaves, 40 roots, 250 wood);
+    roots share the soil pools; nitrogen-fixing partners cost 6 mol C per
+    mol N; roots weather phosphorus out of rock.
+  - *Losses:* turnover to litter (leaves resorb half their N), self-thinning
+    when crowns overlap, starvation, frost (woody tissue below its hardiness),
+    drought dieback of leaves kept through dry months, and UV on land before
+    an ozone layer (exposure e^(−O₂/0.3% of today)).
+  - *Seeds:* breeding starts at 30% of full height; seeds land in the cell or
+    (a few kilometres' worth of a several-hundred-kilometre cell) next door,
+    and establish by the light at the ground, big seeds tolerating shade.
+    Newcomers need a free cohort slot.
+  - *Mutation:* now and then a tenth of a breeding cohort becomes a new
+    lineage, protected from merging for 40 plant years so selection, not
+    bookkeeping, decides its fate.
+  - *Litter* rots on the same clock, returning CO₂ and nutrients.
+- **Coupling.** Plants draw CO₂ from the air and their leaf area darkens the
+  land (albedo 0.14 under a closed canopy, snow masked) and lets roots
+  transpire from deeper soil. On Earth, seeded forests pulled CO₂ from 280
+  to ~258 ppm within decades.
+- **Results.** Seeded on modern Earth, forests fill the humid zones (LAI
+  3–5), grass and shrubs the margins, deserts and ice stay bare. From 0.3 m
+  herbs, height ceilings evolved to ~11 m where canopies are dense and ~2.5 m
+  where they are sparse (the Phase 3 exit test).
+- **Not yet:** on an Early Earth run of 200 planet years the microbes never
+  evolved colonies on their own: the sunlit ocean is nutrient-limited, so a
+  mat's light advantage buys little, and no predators evolved to make size
+  or colonies pay. The god tool ("Plant on all land") and seeding a colony
+  strain both work. Predation pressure is the next thing to model.
+
 ### 7.7 Reproduction and inheritance
 - Asexual, sexual or hermaphrodite, set by genes.
 - NEAT-style aligned crossover.
@@ -736,7 +802,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **0. Foundations** | Workspace, core (units, clocks, RNG), geodesic grid, scheduler, state hash, hardware calibration, headless CLI. *Then:* minimal 3D globe viewer | Deterministic replay; grid areas sum to 4πR²; calibration produces a recommendation; globe renders cells |
 | **1. Planet & climate** ✓ | Orbit, insolation, energy balance, albedo, greenhouse, wind, hydrology, ice, vents, **terraforming brushes and sea level**, planet editor | Seasons flip by hemisphere; deserts and rain shadows; snowball can be triggered (all tested, plus climate sensitivity) |
 | **2. Chemistry & microbial era** ✓ | Element pools, abiotic organics, strain fields, metabolic modules, endosymbiosis, run-until-milestone | Base bacteria spread; at least one new metabolism evolves; O₂ rises if oxygenic photosynthesis appears (all tested, plus methanogens making CH₄, exact carbon conservation and replay) |
-| **3. Multicellularity & producers** | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading |
+| **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
@@ -788,3 +854,5 @@ negative pools), headless scenario tests, and benchmarks.
 | 10 | Terraforming | Moved forward into Phase 1: raise, lower, smooth and flatten brushes plus sea level, with the climate responding live (§4.8) |
 | 11 | Pace of the microbial era | Microbial ecology (growth, death, chemistry) runs in real planet time; microbial *mutation* runs on the geologic clock (1,000× by default). Each planet year stands for ~1,000 years of evolution, so innovations arrive in tens of planet years rather than millions (§6.5) |
 | 12 | Fast forward | Multi-day climate steps were unstable, so at high speed the climate integrates one day in every N (seasons are damped, annual means kept) while life still steps daily. The viewer says so when it is on |
+| 13 | Plant time-lapse | Plants live for decades, so producer demography runs on its own clock: each planet year stands for `time_lapse` plant years (default 20, player-adjustable), driven by the monthly climate of the last planet year. Litter rots on the same clock so the carbon cycle stays balanced |
+| 14 | Fix causes, not symptoms | Principle 9. Unrealistic results are traced to the missing mechanism (water cost of carbon, shade-leaf respiration, crown clumping, economic allocation) rather than capped |
