@@ -50,6 +50,9 @@ COMMANDS:
                    --report-years <y>   print a line every y planet years (default 5)
                    --plants <kind>      plant moss, grass, tree or mix on all land at the start
                    --time-lapse <x>     plant years per planet year (default 20)
+                   --animals <kind>     release grazer, browser or filter animals
+                   --animal-count <n>   how many to release (default 200)
+                   --animals-after <y>  planet years of plant growth first (default 3)
     help         Show this message
 ";
 
@@ -92,6 +95,9 @@ fn main() -> ExitCode {
                 "report-years",
                 "plants",
                 "time-lapse",
+                "animals",
+                "animal-count",
+                "animals-after",
             ],
         )
         .and_then(life),
@@ -388,5 +394,8 @@ fn life(o: Options) -> Result<(), String> {
         report_years: o.get("report-years")?.unwrap_or(5.0),
         plants: o.get("plants")?,
         time_lapse: o.get("time-lapse")?,
+        animals: o.get("animals")?,
+        animal_count: o.get("animal-count")?.unwrap_or(200),
+        animals_after: o.get("animals-after")?.unwrap_or(3.0),
     })
 }

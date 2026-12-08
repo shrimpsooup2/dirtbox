@@ -13,6 +13,7 @@ use dirtbox_core::time::QUANTUM_SECONDS;
 use dirtbox_core::{SimTime, Vec3};
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_hw::{BudgetInputs, HardwareInfo, detect, recommend, speed_for_population};
+use dirtbox_organism::animal::{AnimalGenome, FoodKind, PartKind};
 use dirtbox_organism::{GrowthForm, PlantGenome};
 use dirtbox_planet::{Brush, BrushMode, Preset};
 use dirtbox_sim::{EvolutionSettings, MutationBoost, World};
@@ -125,6 +126,10 @@ pub struct DirtboxApp {
     fast_forward_choice: Milestone,
     /// Which plant the seeding tool plants (index into `SEED_PLANTS`).
     plant_choice: usize,
+    /// Which animal the release tool releases (index into `SEED_ANIMALS`),
+    /// and how many.
+    animal_choice: usize,
+    animal_count: usize,
     /// A message for the player (e.g. a milestone reached), with when it appeared.
     notice: Option<(String, Instant)>,
 
@@ -190,6 +195,8 @@ impl DirtboxApp {
             fast_forward: None,
             fast_forward_choice: Milestone::Metabolism(Module::OxygenicPhotosynthesis),
             plant_choice: 1,
+            animal_choice: 0,
+            animal_count: 200,
             notice: None,
             show_new_world: false,
             recipe,
@@ -264,7 +271,11 @@ impl DirtboxApp {
                     ff.target.label(),
                     years_done
                 ))
-            } else if !state.life.is_alive() && state.life.has_reached(Milestone::LifeBegins) {
+            } else if !state.life.is_alive()
+                && !state.vegetation.is_alive()
+                && state.animals.is_empty()
+                && state.life.has_reached(Milestone::LifeBegins)
+            {
                 Some("Stopped: all life has died out.".to_string())
             } else if years_done >= FAST_FORWARD_LIMIT {
                 Some(format!(
@@ -446,6 +457,8 @@ impl DirtboxApp {
                     .as_ref()
                     .is_some_and(|l| l.world.state().vegetation.is_alive());
                 if plants {
+                    self.animals_section(ui);
+                    ui.add_space(8.0);
                     self.plants_section(ui);
                     ui.add_space(8.0);
                 }
@@ -711,6 +724,164 @@ impl DirtboxApp {
         });
     }
 
+    fn animals_section(&mut self, ui: &mut egui::Ui) {
+        let Some(l) = &mut self.loaded else { return };
+        section(ui, "Animals");
+        let state = l.world.state();
+        let animals = &state.animals;
+        if animals.registry().total_ever() > 0 {
+            let st = animals.stats();
+            let t = animals.totals();
+            egui::Grid::new("animals")
+                .num_columns(2)
+                .spacing([12.0, 2.0])
+                .show(ui, |ui| {
+                    row(
+                        ui,
+                        "Animals",
+                        format!(
+                            "{} · {} adults",
+                            overlay::group(st.count as f32),
+                            overlay::group(st.adults as f32)
+                        ),
+                    );
+                    row(
+                        ui,
+                        "Lineages",
+                        format!(
+                            "{} alive · {} ever",
+                            overlay::group(st.lineages as f32),
+                            overlay::group(animals.registry().total_ever() as f32)
+                        ),
+                    );
+                    row(ui, "Mean mass", mass_text(st.mean_mass));
+                    row(
+                        ui,
+                        "Born · died",
+                        format!(
+                            "{} · {} starved, {} of age",
+                            overlay::group(t.births as f32),
+                            overlay::group(t.starved as f32),
+                            overlay::group(t.aged as f32)
+                        ),
+                    );
+                    row(ui, "Generations", format!("{}", st.oldest_generation));
+                    let eaten: f64 = t.eaten.iter().sum();
+                    if eaten > 0.0 {
+                        let diet: Vec<String> = FoodKind::ALL
+                            .iter()
+                            .filter(|k| t.eaten[k.index()] > 0.0)
+                            .map(|k| {
+                                format!("{} {:.0}%", k.label(), 100.0 * t.eaten[k.index()] / eaten)
+                            })
+                            .collect();
+                        row(ui, "Diet", diet.join(", "));
+                    }
+                    row(
+                        ui,
+                        "Living surface",
+                        format!(
+                            "radius {} m",
+                            overlay::group(
+                                (state.planet().body.radius() * animals.living_scale()) as f32
+                            )
+                        ),
+                    );
+                });
+            ui.label(
+                RichText::new("Animals live at real size on a scaled-down copy of the planet, sized so the population fits your hardware. Each one stands for many real animals in what it eats.")
+                    .weak()
+                    .small(),
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new("Most common animals").small().strong());
+            let cal = state.calendar();
+            let mut top: Vec<_> = animals.registry().iter().collect();
+            top.sort_by(|a, b| b.1.cells.cmp(&a.1.cells).then(a.1.serial.cmp(&b.1.serial)));
+            for (_, r) in top.iter().take(5) {
+                let g = &r.genome;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("#{} ×{}", r.serial, r.cells)).small())
+                        .on_hover_text(animal_details(g, r.parent, r.born / cal.year_length));
+                    ui.label(
+                        RichText::new(format!(
+                            "{}, {}",
+                            animal_kind(g),
+                            mass_text(g.adult_mass as f64)
+                        ))
+                        .weak()
+                        .small(),
+                    );
+                });
+            }
+        } else {
+            ui.label(
+                RichText::new("No animals yet. Release some below: they need food they can reach and digest, and a climate their bodies can bear.")
+                    .weak()
+                    .small(),
+            );
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("seed_animal")
+                .selected_text(SEED_ANIMALS[self.animal_choice].0)
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    for (k, (name, _)) in SEED_ANIMALS.iter().enumerate() {
+                        ui.selectable_value(&mut self.animal_choice, k, *name);
+                    }
+                });
+            ui.add(
+                egui::DragValue::new(&mut self.animal_count)
+                    .range(1..=5000)
+                    .speed(5),
+            );
+        });
+        let genome = (SEED_ANIMALS[self.animal_choice].1)();
+        let release = ui
+            .button(if self.selected.is_some() { "Release in the selected cell" } else { "Release where food is richest" })
+            .on_hover_text("A god tool: releases young adults of a simple animal, skipping evolution. They live on real time (a snail takes about a year to grow up), so watch at low speeds.")
+            .clicked();
+        if release {
+            let state = l.world.state();
+            let cells: Vec<CellId> = match self.selected {
+                Some(c) => vec![c],
+                None => {
+                    let filter = genome.param(PartKind::Mouth, |p| p.b) > 0.5;
+                    let reach = 0.3 * (genome.adult_mass as f64).powf(1.0 / 3.0);
+                    let mut cells: Vec<(CellId, f64)> = state
+                        .grid
+                        .cells()
+                        .filter(|&c| state.terrain.is_ocean(c) == filter)
+                        .map(|c| {
+                            let food = if filter {
+                                state.life.biomass(c)
+                            } else {
+                                state.vegetation.reachable_leaves(c, reach)
+                            };
+                            (c, food)
+                        })
+                        .collect();
+                    cells.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                    cells.truncate((self.animal_count / 10).max(1));
+                    cells.into_iter().map(|c| c.0).collect()
+                }
+            };
+            l.world.introduce_animals(&cells, genome, self.animal_count);
+            self.notice = Some((
+                format!(
+                    "Released {} {} in {} cell{}.",
+                    self.animal_count,
+                    SEED_ANIMALS[self.animal_choice].0.to_lowercase(),
+                    cells.len(),
+                    if cells.len() == 1 { "" } else { "s" }
+                ),
+                Instant::now(),
+            ));
+            l.colours_dirty = true;
+        }
+    }
+
     fn life_tab(&mut self, ui: &mut egui::Ui) {
         let Some(l) = &mut self.loaded else {
             ui.label("No world yet.");
@@ -720,9 +891,9 @@ impl DirtboxApp {
         let alive = l.world.state().life.is_alive();
         if !alive {
             ui.label(if started {
-                "All life has died out."
+                "All microbes have died out."
             } else {
-                "No life yet."
+                "No microbes yet."
             });
             ui.label(
                 RichText::new("Base bacteria are simple fermenters that like warm water. They start at the strongest hydrothermal vents and have to evolve everything else. Oxygen is poison to them.")
@@ -1873,6 +2044,49 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
             });
         }
     }
+    let here: Vec<_> = state.animals.in_cell(cell).collect();
+    if !here.is_empty() {
+        let cal = state.calendar();
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "Animals: {} here, mean {}",
+                here.len(),
+                mass_text(here.iter().map(|a| a.mass()).sum::<f64>() / here.len() as f64)
+            ))
+            .strong(),
+        );
+        for a in here.iter().take(8) {
+            let Some(r) = state.animals.lineage(a.lineage) else {
+                continue;
+            };
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "#{} {}, {:.0} days old",
+                        r.serial,
+                        mass_text(a.mass()),
+                        a.age / 86_400.0
+                    ))
+                    .small(),
+                )
+                .on_hover_text(animal_details(
+                    &r.genome,
+                    r.parent,
+                    r.born / cal.year_length,
+                ));
+                ui.label(
+                    RichText::new(format!(
+                        "fat {:.0}% · {:.1} °C",
+                        100.0 * a.fat / r.genome.fat_capacity(a.lean).max(1e-30),
+                        a.temperature - 273.15
+                    ))
+                    .weak()
+                    .small(),
+                );
+            });
+        }
+    }
     let life = &state.life;
     let strains = life.strains_in(cell);
     if !strains.is_empty() {
@@ -2003,6 +2217,85 @@ const SEED_PLANTS: [SeedPlant; 3] = [
     ("Grass", PlantGenome::grass),
     ("Trees", PlantGenome::tree),
 ];
+
+/// An animal the release tool offers: its name and how to make its genome.
+type SeedAnimal = (&'static str, fn() -> AnimalGenome);
+
+const SEED_ANIMALS: [SeedAnimal; 3] = [
+    ("Snails", AnimalGenome::grazer),
+    ("Deer", AnimalGenome::browser),
+    ("Filter feeders", AnimalGenome::filter_feeder),
+];
+
+fn mass_text(kg: f64) -> String {
+    match kg {
+        m if m < 1e-3 => format!("{} mg", overlay::significant((m * 1e6) as f32)),
+        m if m < 1.0 => format!("{} g", overlay::significant((m * 1e3) as f32)),
+        m => format!("{} kg", overlay::significant(m as f32)),
+    }
+}
+
+/// A few words on what kind of animal a genome makes.
+fn animal_kind(g: &AnimalGenome) -> String {
+    let s = g.shares();
+    let blood = if g.endothermy >= 0.5 {
+        "warm-blooded"
+    } else {
+        "cold-blooded"
+    };
+    let moves = if s[PartKind::Leg.index()] > 0.02 {
+        "walker"
+    } else if s[PartKind::Fin.index()] > 0.02 {
+        "swimmer"
+    } else if s[PartKind::Cilia.index()] > 0.02 && g.adult_mass < 1e-4 {
+        "ciliate swimmer"
+    } else {
+        "crawler"
+    };
+    let eats = if g.param(PartKind::Mouth, |p| p.b) > 0.5 {
+        "filter feeder"
+    } else {
+        "grazer"
+    };
+    format!("{blood} {moves}, {eats}")
+}
+
+/// Hover text describing an animal lineage's genome.
+fn animal_details(g: &AnimalGenome, parent: Option<u64>, born_year: f64) -> String {
+    let s = g.shares();
+    let mut parts: Vec<(PartKind, f64)> = PartKind::ALL
+        .iter()
+        .map(|&k| (k, s[k.index()]))
+        .filter(|p| p.1 > 0.0)
+        .collect();
+    parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|(k, v)| format!("{} {:.0}%", k.label(), v * 100.0))
+        .collect();
+    format!(
+        "{}\nAdult {} · newborn {} · breeds at {:.0}% of adult size\nBody: {}\n{} · best at {:.0} °C · repair {:.0}% · moving {:.0}% of the time\n{}arose in year {:.1}",
+        animal_kind(g),
+        mass_text(g.adult_mass as f64),
+        mass_text(g.offspring_mass as f64),
+        g.maturity * 100.0,
+        parts.join(", "),
+        if g.endothermy >= 0.5 {
+            "Keeps 37 °C"
+        } else {
+            "Body at the surroundings' temperature"
+        },
+        if g.endothermy >= 0.5 {
+            37.0
+        } else {
+            g.temp_optimum - 273.15
+        },
+        g.repair * 100.0,
+        g.activity * 100.0,
+        parent.map_or(String::new(), |p| format!("Descended from #{p}; ")),
+        born_year
+    )
+}
 
 /// Hover text describing a plant lineage's genome.
 fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String {

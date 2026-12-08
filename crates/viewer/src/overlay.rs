@@ -141,6 +141,7 @@ pub enum Overlay {
     CanopyHeight,
     GrowthForms,
     LeafColour,
+    Animals,
 }
 
 /// What a strain mainly lives on, for the metabolism map.
@@ -266,7 +267,7 @@ impl Legend {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 24] = [
+    pub const ALL: [Overlay; 25] = [
         Overlay::Satellite,
         Overlay::Elevation,
         Overlay::Temperature,
@@ -283,6 +284,7 @@ impl Overlay {
         Overlay::CanopyHeight,
         Overlay::GrowthForms,
         Overlay::LeafColour,
+        Overlay::Animals,
         Overlay::Biomass,
         Overlay::Metabolism,
         Overlay::Diversity,
@@ -313,6 +315,7 @@ impl Overlay {
             Overlay::CanopyHeight => "Plants: canopy height",
             Overlay::GrowthForms => "Plants: growth form",
             Overlay::LeafColour => "Plants: leaf colour",
+            Overlay::Animals => "Animals: density",
             Overlay::Biomass => "Microbes: biomass",
             Overlay::Metabolism => "Microbes: main metabolism",
             Overlay::Diversity => "Microbes: diversity",
@@ -340,6 +343,16 @@ impl Overlay {
         let veg = &state.vegetation;
         let air_oxygen = state.planet().atmosphere.o2 / 0.21;
         let saturated = 0.25 * life.params.mixed_layer;
+        // Animals per km² of the real planet: each one on the living surface
+        // stands for 1/s² of them.
+        let mut animals = vec![0.0; grid.cell_count()];
+        let s2 = state.animals.living_scale().powi(2);
+        if s2 > 0.0 {
+            let geo = c.geometry();
+            for a in state.animals.animals() {
+                animals[a.cell as usize] += 1e6 / (geo.area[a.cell as usize] * s2);
+            }
+        }
         grid.cells()
             .map(|cell| {
                 let i = cell as usize;
@@ -370,6 +383,7 @@ impl Overlay {
                         let g = &veg.lineage(c.lineage).unwrap().genome;
                         GrowthForm::ALL.iter().position(|&f| f == g.form()).unwrap() as f64
                     }),
+                    Overlay::Animals => animals[i],
                     Overlay::LeafColour => veg.dominant(cell).map_or(-1.0, |c| {
                         veg.lineage(c.lineage).unwrap().genome.pigment as f64
                     }),
@@ -570,6 +584,22 @@ impl Overlay {
                     })
                     .collect(),
                 Legend::sequential("1 cm", "40 m", "Height of the tallest plants, logarithmic."),
+            ),
+            Overlay::Animals => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] <= 0.0 {
+                            empty(ocean[i])
+                        } else {
+                            sequential(log_scale(values[i], 1.0, 1e7).max(0.04))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "1/km²",
+                    "10⁷/km²",
+                    "Animals per square kilometre, logarithmic: each one on the living surface stands for many on the real planet.",
+                ),
             ),
             Overlay::GrowthForms => (
                 (0..n)
@@ -843,6 +873,7 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
         Overlay::CanopyHeight => format!("{} m", significant(value)),
         Overlay::GrowthForms => return None,
         Overlay::LeafColour => format!("pigment centred at {value:.0} nm"),
+        Overlay::Animals => format!("{} animals/km²", significant(value)),
         Overlay::Diversity => format!("{value:.1} strains (effective)"),
         Overlay::Oxygen => format!("{}% of saturation", significant(value)),
         Overlay::Organics => format!("{} mol C/m²", significant(value)),

@@ -10,8 +10,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 
 ## Status
 
-Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era) and 3
-(multicellularity and producers) are done.
+Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
+(multicellularity and producers) and 4 (motile bodies and metabolism) are done.
 
 | Crate | What it does |
 |---|---|
@@ -20,8 +20,8 @@ Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial e
 | `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; seven presets; noise terrain, vents and terraforming brushes |
 | `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, rivers and lakes, climate zones, optional carbon cycle |
 | `crates/chemistry` | Dissolved pools, microbial genomes with eight metabolic pathways, strain fields, metabolism, dispersal, mutation, milestones |
-| `crates/organism` | Multicellular producers: plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution |
-| `crates/sim` | The world (planet, terrain, climate, life), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
+| `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution) and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
+| `crates/sim` | The world (planet, terrain, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
 | `crates/hw` | Hardware detection, calibration benchmark, population-budget recommendation |
 | `crates/cli` | The `dirtbox` command-line tool |
 | `crates/viewer` | The 3D globe: satellite view, climate and life overlays, Life tab, planet editor, terraforming, new-world dialog, cell inspector, calibration |
@@ -54,22 +54,35 @@ companion that lights the night. Light is tracked as a spectrum: microbes and pl
 pigment genes that evolve to their star's colour, so red-dwarf worlds grow differently
 coloured plants and favour infrared-using bacteria; hot or flaring stars need more ozone.
 
-Next: Phase 4 (motile bodies and metabolism).
+Animals are individuals with real bodies, built from parts: mouth, gut, muscle, legs, fins,
+cilia, skeleton, fat, skin, armour, senses and gonads. Their upkeep, heat loss, speed and cost
+of walking or swimming come from those parts and the planet's gravity. They eat leaves within
+reach, litter, or microbes. Food is real tissue: protein follows its nitrogen, and fibre feeds
+only guts slow enough to ferment it, so small bodies can't live on grass. Animals store
+glycogen and fat, grow, fill clutches and bear young. They starve when their reserves run
+out and age by the energy they turn over. Each carries an exact energy and carbon ledger.
+They live on a scaled-down copy of the planet sized to the hardware, each standing for many
+real animals in what it eats. The tests check that ledgers balance, fed animals grow up and breed, hungry
+ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
+arrive they forage by random walk.
+
+Next: Phase G (geology and plate tectonics), then Phase 5 (brains).
 
 ## Build and run
 
 Requires Rust 1.88 or newer.
 
 ```sh
-cargo test                                         # run the test suite
-cargo run --release -- calibrate                   # benchmark this machine, get a recommended population
-cargo run --release -- calibrate --population 50000
-cargo run --release -- grid --cells 160000         # geodesic grid statistics
-cargo run --release -- hwinfo
-cargo run --release -- climate --preset earth --years 8   # run a climate headless, print zonal means
-cargo run --release -- life --years 60              # run the microbial era headless (Early Earth)
-cargo run --release -- life --until oxygenic --structural 5   # fast-forward to a milestone
-cargo run --release -- life --preset earth --plants mix --years 15   # plant modern Earth and watch
+cargo test --release --workspace                   # run the test suite
+cargo run --release --bin dirtbox -- calibrate     # benchmark this machine, get a recommended population
+cargo run --release --bin dirtbox -- calibrate --population 50000
+cargo run --release --bin dirtbox -- grid --cells 160000   # geodesic grid statistics
+cargo run --release --bin dirtbox -- hwinfo
+cargo run --release --bin dirtbox -- climate --preset earth --years 8   # run a climate headless, print zonal means
+cargo run --release --bin dirtbox -- life --years 60       # run the microbial era headless (Early Earth)
+cargo run --release --bin dirtbox -- life --until oxygenic --structural 5   # fast-forward to a milestone
+cargo run --release --bin dirtbox -- life --preset earth --plants mix --years 15   # plant modern Earth and watch
+cargo run --release --bin dirtbox -- life --preset earth --plants grass --animals grazer --years 10   # then release snails
 cargo run --release -p dirtbox-viewer               # the 3D globe
 ```
 
@@ -78,8 +91,9 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
 - Drag to rotate, scroll or pinch to zoom, click a cell to select it.
 - **View** tab: overlays (satellite, elevation, temperature, rain, wind, clouds, snow and
   ice, rivers, climate zones, sunlight, biomass, main metabolism, diversity, dissolved
-  oxygen, organic food, nutrients, plant leaf cover, canopy height, growth form), wind
-  arrows, relief exaggeration. The satellite view greens with vegetation.
+  oxygen, organic food, nutrients, plant leaf cover, canopy height, growth form, leaf colour,
+  animal density), wind arrows, relief exaggeration. The satellite view greens with
+  vegetation.
 - **Life** tab: the biosphere's numbers, which metabolisms exist and when they appeared,
   the most common strains, an event log, a button to seed base bacteria, and
   **fast forward** to a milestone (e.g. oxygenic photosynthesis or oxygen in the air).
@@ -87,6 +101,10 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
   A **Plants** section shows plant carbon, cover, forests, growth forms and the most common
   lineages, a plant time-lapse slider, and a god tool to plant moss, grass or trees on all
   land. Selecting a cell lists its plant cohorts.
+  An **Animals** section (once there are plants) shows the population, lineages, mean mass,
+  births and deaths, generations, diet and the size of the living surface, and releases
+  snails, deer or filter feeders into the selected cell or where food is richest. Selecting
+  a cell lists its animals (mass, age, fat, body temperature).
 - **Planet** tab: edit the star (type, mass, brightness, flares), add a second star (close
   pair or distant companion), and edit the orbit, tilt, rotation, size and atmosphere live.
   The globe is lit by each star in its own colour. Presets include *Twin suns* and *Second

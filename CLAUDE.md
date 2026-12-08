@@ -27,8 +27,9 @@ phase must deliver.
   `crates/*/tests/phaseN_exit.rs` are the phase acceptance checks).
 - `cargo clippy --workspace --all-targets` and `cargo fmt --all` before
   committing.
-- `cargo run --release -- life --preset earth --plants mix --years 15` is a
-  quick headless look at vegetation; `--preset early` for the microbial era.
+- `cargo run --release --bin dirtbox -- life --preset earth --plants mix --years 15`
+  is a quick headless look at vegetation; add `--animals grazer` to release
+  snails after three planet years, or use `--preset early` for the microbial era.
 - The viewer is `cargo run --release -p dirtbox-viewer` (OpenGL 3.3).
 
 ## Conventions

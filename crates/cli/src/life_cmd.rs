@@ -5,6 +5,7 @@ use std::time::Instant;
 use dirtbox_chemistry::{Milestone, Module, pool};
 use dirtbox_climate::StepMode;
 use dirtbox_core::SimTime;
+use dirtbox_organism::animal::{AnimalGenome, FoodKind};
 use dirtbox_organism::{GrowthForm, PlantGenome};
 use dirtbox_planet::Preset;
 use dirtbox_sim::{EvolutionSettings, World, WorldConfig};
@@ -22,6 +23,23 @@ pub struct LifeRun {
     /// Plant these on every land cell at the start: moss, grass, tree or mix.
     pub plants: Option<String>,
     pub time_lapse: Option<f64>,
+    /// Release animals of this kind (grazer, browser or filter) once the
+    /// plants have had `animals_after` years to grow.
+    pub animals: Option<String>,
+    pub animal_count: usize,
+    pub animals_after: f64,
+}
+
+/// An animal archetype by name.
+pub fn animal_by_name(name: &str) -> Result<AnimalGenome, String> {
+    match name {
+        "grazer" | "snail" => Ok(AnimalGenome::grazer()),
+        "browser" | "deer" => Ok(AnimalGenome::browser()),
+        "filter" | "filter-feeder" => Ok(AnimalGenome::filter_feeder()),
+        other => Err(format!(
+            "unknown animals `{other}`: grazer, browser or filter"
+        )),
+    }
 }
 
 pub fn milestone_by_name(name: &str) -> Result<Milestone, String> {
@@ -54,6 +72,7 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
         },
         ..WorldConfig::from_preset(cfg.preset)
     };
+    let animals = cfg.animals.as_deref().map(animal_by_name).transpose()?;
     let started = Instant::now();
     let mut world = World::with_spin_up(config, 3.0, &mut |_| {})?;
     world.set_climate_mode(StepMode::DailyMean);
@@ -102,8 +121,20 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
         "{:>7} {:>10} {:>7} {:>6} {:>9} {:>9} {:>9} {:>8}  dominant metabolisms",
         "year", "biomass", "strains", "cells", "O₂ ppm", "CH₄ ppm", "CO₂ ppm", "T °C"
     );
+    let mut released = false;
     while year < cfg.years {
-        year = (year + cfg.report_years).min(cfg.years);
+        if let Some(g) = &animals
+            && !released
+            && year >= cfg.animals_after
+        {
+            release(&mut world, g.clone(), cfg.animal_count);
+            released = true;
+        }
+        let mut next = (year + cfg.report_years).min(cfg.years);
+        if animals.is_some() && !released && year < cfg.animals_after {
+            next = next.min(cfg.animals_after);
+        }
+        year = next;
         let end = SimTime::from_seconds_ceil(year * year_sim);
         let start_now = world.state().now();
         if let Some(m) = cfg.until {
@@ -174,6 +205,35 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
                 forms.join(", ")
             );
         }
+        let animals = &s.animals;
+        if animals.registry().total_ever() > 0 {
+            let st = animals.stats();
+            let t = animals.totals();
+            let eaten: Vec<String> = FoodKind::ALL
+                .iter()
+                .filter(|k| t.eaten[k.index()] > 0.0)
+                .map(|k| {
+                    format!(
+                        "{} {:.0}%",
+                        k.label(),
+                        100.0 * t.eaten[k.index()] / t.eaten.iter().sum::<f64>()
+                    )
+                })
+                .collect();
+            println!(
+                "        animals: {} ({} adults) · {} lineages · mean {} · born {} · starved {} · aged {} · gen {} · diet {} · living radius {:.0} m",
+                st.count,
+                st.adults,
+                st.lineages,
+                mass(st.mean_mass),
+                t.births,
+                t.starved,
+                t.aged,
+                st.oldest_generation,
+                eaten.join(", "),
+                s.planet().body.radius() * animals.living_scale()
+            );
+        }
         for e in &life.events()[printed_events..] {
             println!(
                 "        ★ year {:.1} (≈{:.0} kyr of evolution): {}",
@@ -189,7 +249,11 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
             println!("Reached “{}”.", m.label());
             break;
         }
-        if !life.is_alive() && life.has_reached(Milestone::LifeBegins) && !s.vegetation.is_alive() {
+        if !life.is_alive()
+            && life.has_reached(Milestone::LifeBegins)
+            && !s.vegetation.is_alive()
+            && s.animals.is_empty()
+        {
             println!("Life died out.");
             break;
         }
@@ -267,6 +331,45 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
         started.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// Releases `count` animals spread over the cells that suit them best: the
+/// most reachable leaves for biters on land, the most plankton for filter
+/// feeders.
+fn release(world: &mut World, genome: AnimalGenome, count: usize) {
+    let s = world.state();
+    let filter = genome.param(dirtbox_organism::animal::PartKind::Mouth, |p| p.b) > 0.5;
+    let reach = 0.3 * (genome.adult_mass as f64).powf(1.0 / 3.0);
+    let mut cells: Vec<(u32, f64)> = s
+        .grid
+        .cells()
+        .filter(|&c| s.terrain.is_ocean(c) == filter)
+        .map(|c| {
+            let food = if filter {
+                s.life.biomass(c)
+            } else {
+                s.vegetation.reachable_leaves(c, reach)
+            };
+            (c, food)
+        })
+        .collect();
+    cells.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    cells.truncate((count / 10).max(1));
+    let cells: Vec<u32> = cells.into_iter().map(|c| c.0).collect();
+    world.introduce_animals(&cells, genome, count);
+    println!(
+        "        released {count} animals into {} cells (living radius {:.0} m)",
+        cells.len(),
+        world.state().planet().body.radius() * world.state().animals.living_scale()
+    );
+}
+
+fn mass(kg: f64) -> String {
+    match kg {
+        m if m < 1e-3 => format!("{:.0} mg", m * 1e6),
+        m if m < 1.0 => format!("{:.1} g", m * 1e3),
+        m => format!("{m:.1} kg"),
+    }
 }
 
 fn short(m: Module) -> &'static str {

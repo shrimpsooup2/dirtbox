@@ -5,10 +5,10 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.6**. Phases 0 (foundations), 1 (planet and climate,
-> plus terraforming), 2 (chemistry and the microbial era) and 3
-> (multicellularity and producers) are done. Phase 4 (motile bodies and
-> metabolism) is next.
+> Status: **design v0.7**. Phases 0 (foundations), 1 (planet and climate,
+> plus terraforming), 2 (chemistry and the microbial era), 3
+> (multicellularity and producers) and 4 (motile bodies and metabolism) are
+> done. Phase G (geology and plate tectonics) is next.
 
 ---
 
@@ -633,6 +633,118 @@ defence and reproduction. Seeds disperse by wind, gravity, animals or water.
 - Mutation rate is set by the DNA repair gene.
 - Parental care is a brain decision.
 
+### 7.8 As built in Phase 4
+
+Animals are individuals on the sim clock, at real body sizes, burning real
+watts. There are no brains yet: each one forages by a correlated random walk,
+and Phase 5 will steer it.
+
+- **Body plan.** A genome is a list of part genes from 14 kinds: mouth, gut,
+  muscle, fin, leg, cilia, skeleton, fat, integument, armour, eye,
+  chemoreceptor, neural tissue and gonad. Each has a mass share and up to two
+  parameters (gape, filtering, cellulase, pelt thickness and so on).
+  Life-history genes cover adult and birth mass, maturity, growth rate,
+  endothermy, the optimum temperature of a cold body, repair investment,
+  activity and turning. Mutation changes a part's size or parameters or a
+  life-history gene. Structural mutation duplicates, loses or adds a part.
+  Three seed animals:
+  - a 20 g cold-blooded crawler that grazes and eats litter (a snail: a
+    muscular foot, no legs);
+  - a 60 kg warm-blooded browser with fibre-digesting gut partners (a deer);
+  - a 1 mg filter feeder for the sea.
+- **Physiology from parts** (`Physiology::new`):
+  - *Upkeep* is each part's basal rate × its mass. With typical shares this
+    comes out near Kleiber's 3.4·M^0.75 W for a mammal, ×0.12 for a cold
+    body.
+  - *Temperature:* Q10 2.5 below a cold body's optimum, falling off above
+    it.
+  - *Heat:* conductance comes from body surface, pelt and blubber, and is
+    about 25× higher in water. Endotherms pay heating watts when the heat
+    they lose exceeds what upkeep and exercise make. A deer's lower critical
+    temperature comes out below −3 °C. Cold bodies sit at the surroundings'
+    temperature plus their own heat.
+  - *Movement:* the cost of transport on land is 10.7·M^−0.32·g J kg⁻¹ m⁻¹
+    (Taylor et al.), and 0.6·M^−0.3 in water. Legs, fins and cilia each
+    work best in their own medium, so doubling gravity doubles the cost of
+    walking, and a snail can't swim.
+  - *Speed* is limited by muscle power. The genes set the share of the day
+    spent moving: a snail covers a few metres a night, a deer a few km a
+    day.
+- **Eating.** Food on offer in the animal's cell:
+  - leaves within reach (a fraction min(1, reach/height) of each cohort's
+    foliage);
+  - litter, on land;
+  - microbes: scraped from mats on land, filtered from the mixed water at
+    sea.
+
+  Biting animals find food in the strip they sweep while searching and
+  handle it at the mouth's pace (Holling type II). Filter feeders clear
+  water at a rate set by their mouth. The gut takes only what it has room
+  for, and feeding stops once it is full.
+- **Food is tissue.** Each meal is split into sugar, protein, fat, fibre and
+  lignin. Protein follows the food's real C:N, so nitrogen is exact. Fibre
+  is fermented in proportion to how long food stays in the gut compared
+  with the time fermentation needs. Big guts are slow and digest fibre, and
+  small bodies can't live on grass. This is the Jarman–Bell principle, and
+  it was not put in by hand. Absorbed nutrients fill these stores, used in
+  this order:
+  1. glycogen;
+  2. fat (made from sugar at 80% efficiency);
+  3. a small amino-acid pool;
+  4. lean tissue (consumed only when starving).
+
+  Excess protein is deaminated and its nitrogen excreted. Dung returns to
+  the litter, and urine returns N and P to the soil.
+- **Growth and breeding.**
+  - *Growth:* building lean tissue costs its energy content plus 2 MJ/kg
+    (the cost of synthesis). The growth rate follows the metabolic growth
+    law, slowing as lean mass nears the adult's.
+  - *Gonads* fill with clutches. The number of young is set by gonad mass
+    over birth mass.
+  - *Embryos* grow at their own size's metabolic pace, then are provisioned
+    and born.
+  - *Results:* a fed deer bears a fawn or two in 2.5 years and reaches 85%
+    of adult size.
+- **Death.**
+  - *Starvation:* when lean mass falls below 60% of its peak. A starving
+    deer lasts about three weeks, and a tropical snail two to five months.
+  - *Ageing:* damage builds with lifetime energy turnover per kg, scaled
+    down by repair. The hazard is Gompertz, exp(4(D−1)). Each animal draws
+    its fate at birth. The deer's median lifespan is 8–30 years, and more
+    repair buys a longer life at an upkeep cost.
+- **Super-individuals.** Animals live on the scaled living surface (§12.4),
+  so each one stands for 1/s² real animals.
+  - *Grazing:* their grazing removes intake × (food-clock rate / s²) per
+    cell area: plants and litter run on the plant time-lapse clock and
+    microbes on the planet clock.
+  - *Matter:* the represented animals' extra intake goes straight back to
+    the world as CO₂, soil N and P, and litter, so matter stays exact
+    (decision 16).
+- **Stepping.** Each animal steps at the coarsest level (0.25–16 s) that
+  still notices it leaving its cell and resolves its digestion
+  (gut transit / 10). The animal system runs at the population's finest
+  level.
+- **Bookkeeping.** Every animal carries an energy ledger (inherited +
+  absorbed = body + spent + passed to young) and a carbon ledger (born +
+  eaten = body + respired + egested + passed on). Body carbon and nitrogen
+  at release come from the air. Tests check both ledgers, and carbon across
+  air, microbes, plants and animals stays exact to rounding.
+- **Exit tests** (`crates/sim/tests/phase4_exit.rs`):
+  - 60 snails on grass for 150 days: 44 births, young that grew more than
+    5× their birth mass, five lineages, ledgers balanced, carbon drift of
+    384 mol in 5·10¹⁶.
+  - Starving snails and deer die on the time their reserves allow, cell by
+    cell: snails at 58–140 days against an estimate of 54–150, deer at
+    21.5 days against 21.5.
+  - Runs replay bit for bit.
+- **Not yet:**
+  - evaporative cooling, so heat costs nothing extra;
+  - lactation, flight, and an aerobic ceiling (animals and plants
+    exchange CO₂ but not yet O₂);
+  - choosing what to eat, which waits for brains. Feeding is
+    non-selective, so a snail on grass eats mostly litter, as real ones
+    largely do.
+
 ---
 
 ## 8. Brains (neural networks)
@@ -894,6 +1006,10 @@ planet year), so the long-term thermostat still operates.
 - Organisms are bucketed by step level, as in N-body codes. Fine buckets
   synchronise with coarse ones at shared boundaries, so a chase gets 0.25 s
   resolution while a sleeping animal next to it costs 64× less.
+- *As built (Phase 4):* without brains there is nothing to make contact
+  with yet, so an animal's level comes from the time to reach its cell's edge
+  and from gut transit / 10. Each animal steps when its level's next boundary
+  arrives, and the animal system runs at the population's finest level.
 
 **5. Rate-matched layers.**
 | Layer | Step |
@@ -925,6 +1041,14 @@ planet year), so the long-term thermostat still operates.
 - If life outgrows the hardware anyway, the sim slows down and the viewer warns.
   An optional, clearly labelled "hard cap" applies extra mortality; it is off by
   default because it is a non-physical rule.
+- *As built (Phase 4):* s is set when animals first arrive, so that half the
+  budget fills the habitable area at the Damuth density of the seed animal
+  (50 per km² for a 1 kg mammal burning 3.4 W, inversely with each animal's
+  upkeep). A budget of 20,000 snails gives a living radius of about 600 m.
+  Each animal stands for 1/s² real ones in what it eats (decision 16).
+  Animals live in real time, so a snail generation takes months of sim time.
+  To watch generations, run at high speed; k only changes how fast the
+  seasons pass.
 
 ### 12.5 Hardware calibration and recommendation *(Phase 0 ✓)*
 `dirtbox calibrate` (and the first-run screen in the viewer):
@@ -975,7 +1099,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **1. Planet & climate** ✓ | Orbit, insolation, energy balance, albedo, greenhouse, wind, hydrology, ice, vents, **terraforming brushes and sea level**, planet editor | Seasons flip by hemisphere; deserts and rain shadows; snowball can be triggered (all tested, plus climate sensitivity) |
 | **2. Chemistry & microbial era** ✓ | Element pools, abiotic organics, strain fields, metabolic modules, endosymbiosis, run-until-milestone | Base bacteria spread; at least one new metabolism evolves; O₂ rises if oxygenic photosynthesis appears (all tested, plus methanogens making CH₄, exact carbon conservation and replay) |
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
-| **4. Motile bodies & metabolism** | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work |
+| **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** (after 4) | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift cools the climate; stagnant lid on small worlds |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
@@ -1029,5 +1153,7 @@ negative pools), headless scenario tests, and benchmarks.
 | 11 | Pace of the microbial era | Microbial ecology (growth, death, chemistry) runs in real planet time; microbial *mutation* runs on the geologic clock (1,000× by default). Each planet year stands for ~1,000 years of evolution, so innovations arrive in tens of planet years rather than millions (§6.5) |
 | 12 | Fast forward | Multi-day climate steps were unstable, so at high speed the climate integrates one day in every N (seasons are damped, annual means kept) while life still steps daily. The viewer says so when it is on |
 | 13 | Plant time-lapse | Plants live for decades, so producer demography runs on its own clock: each planet year stands for `time_lapse` plant years (default 20, player-adjustable), driven by the monthly climate of the last planet year. Litter rots on the same clock so the carbon cycle stays balanced |
-| 15 | Star systems and spectra | One primary plus an optional close or distant companion, stability by Holman & Wiegert. Light is a banded spectrum, and life's pigments are genes that evolve to it (§3.1) |
 | 14 | Fix causes, not symptoms | Principle 9. Unrealistic results are traced to the missing mechanism (water cost of carbon, shade-leaf respiration, crown clumping, economic allocation) rather than capped |
+| 15 | Star systems and spectra | One primary plus an optional close or distant companion, stability by Holman & Wiegert. Light is a banded spectrum, and life's pigments are genes that evolve to it (§3.1) |
+| 16 | Animals as super-individuals | Each animal on the scaled living surface stands for 1/s² real ones in its effect on food: it removes intake × (food-clock rate / s²) per cell area, and the extra intake goes back to the world (CO₂, soil N and P, litter) so matter stays exact. Its own body, energy and life history are those of one real animal (§7.8) |
+| 17 | Animal time | Animals run in real sim time and never on the plant or geologic clocks, so their energy budgets stay honest. Generations of large animals take long in wall-clock time, as decision 7 accepted |

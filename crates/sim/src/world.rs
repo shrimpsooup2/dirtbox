@@ -223,6 +223,8 @@ impl WorldState {
         self.vegetation
             .introduce(self.climate.geometry(), cells, genome, biomass, now);
         self.vegetation.take_pending().apply(&mut self.planet);
+        self.vegetation
+            .refresh_stats(self.climate.geometry(), &self.terrain);
         self.climate
             .canopy
             .copy_from_slice(self.vegetation.leaf_area());

@@ -23,7 +23,7 @@ pub enum Milestone {
     PlantsOnLand,
     /// A canopy at least 10 m tall covers a meaningful area.
     Forests,
-    /// Every living thing died.
+    /// Every microbe died (plants and animals are counted separately).
     Extinction,
 }
 
@@ -58,7 +58,7 @@ impl Milestone {
             Milestone::Multicellular => "Multicellular life".into(),
             Milestone::PlantsOnLand => "Plants on land".into(),
             Milestone::Forests => "Forests".into(),
-            Milestone::Extinction => "Extinction".into(),
+            Milestone::Extinction => "Microbes extinct".into(),
         }
     }
 
@@ -99,7 +99,7 @@ impl Milestone {
             }
             Milestone::PlantsOnLand => "Plants spread onto the land.".into(),
             Milestone::Forests => "The first forests: canopies over 10 m tall.".into(),
-            Milestone::Extinction => "All life has died out.".into(),
+            Milestone::Extinction => "All microbial life has died out.".into(),
         }
     }
 }

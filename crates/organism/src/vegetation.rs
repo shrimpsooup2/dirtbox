@@ -27,6 +27,7 @@ use dirtbox_climate::transport::Geometry;
 use dirtbox_core::Rng;
 use dirtbox_core::lineage::{Lineage, LineageId, Lineages};
 use dirtbox_grid::CellId;
+use dirtbox_planet::Terrain;
 use dirtbox_planet::stars::{BANDS, OXYGENIC_RED_LIMIT_NM, Spectrum, band_centre, pigment_bands};
 
 use crate::plant::{GrowthForm, PlantGenome};
@@ -755,7 +756,7 @@ impl Vegetation {
         }
 
         self.years += 1;
-        self.census(env, gpp, npp);
+        self.census(env.climate.geometry(), env.terrain, gpp, npp);
         let t = env.start;
         if self.stats.land_biomass >= 1e12 {
             life.record_milestone(Milestone::PlantsOnLand, t);
@@ -838,8 +839,15 @@ impl Vegetation {
         });
     }
 
-    fn census(&mut self, env: &Environment, gpp: f64, npp: f64) {
-        let geo = env.climate.geometry();
+    /// Recounts the statistics (and each cell's leaf area) from the current
+    /// cohorts, keeping the last plant year's productivity. Call after
+    /// planting so the totals don't wait for the next plant year.
+    pub fn refresh_stats(&mut self, geo: &Geometry, terrain: &Terrain) {
+        let (gpp, npp) = (self.stats.gpp, self.stats.npp);
+        self.census(geo, terrain, gpp, npp);
+    }
+
+    fn census(&mut self, geo: &Geometry, terrain: &Terrain, gpp: f64, npp: f64) {
         let mut totals = vec![(0.0, 0u32); self.registry.capacity()];
         let mut s = VegetationStats {
             gpp,
@@ -851,7 +859,7 @@ impl Vegetation {
         let (mut green, mut forest) = (0usize, 0usize);
         for (i, cohorts) in self.cells.iter().enumerate() {
             let a = geo.area[i];
-            let ocean = env.terrain.is_ocean(i as CellId);
+            let ocean = terrain.is_ocean(i as CellId);
             let mut lai = 0.0;
             let mut top: f64 = 0.0;
             for c in cohorts {
