@@ -1,0 +1,348 @@
+//! Animal genomes: a list of body parts plus life-history genes (design §7.2,
+//! §7.3). Parts can be duplicated, changed or lost by mutation, which is the
+//! main road to new kinds of bodies.
+
+use dirtbox_core::Rng;
+
+/// What a body part does. Every part has mass, upkeep and a build cost; what
+/// it is good for comes from physics, not from rules about its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PartKind {
+    /// Takes in food. `a`: gape (bite size); `b`: 0 = biting, 1 = filtering water.
+    Mouth,
+    /// Digests food. `a`: cellulase (fibre-digesting partners), `b`: protease
+    /// and lipase (for animal food). Longer guts (more mass) digest more slowly
+    /// but more completely.
+    Gut,
+    /// Force and power for moving.
+    Muscle,
+    /// Swims (efficient in water, useless on land).
+    Fin,
+    /// Walks (efficient on land, poor in water).
+    Leg,
+    /// Beats in water; works only for tiny bodies.
+    Cilia,
+    /// Holds the body up and gives muscles levers; needed more on land and in
+    /// strong gravity.
+    Skeleton,
+    /// Stores energy as fat.
+    Fat,
+    /// Skin, fur or feathers: insulation. `a`: thickness.
+    Integument,
+    /// Shell or plates: protection (and weight).
+    Armour,
+    /// Light sensing (used once brains exist).
+    Eye,
+    /// Smell and taste (used once brains exist).
+    Chemoreceptor,
+    /// Neurons (used once brains exist); very costly per gram.
+    Neural,
+    /// Makes offspring.
+    Gonad,
+}
+
+impl PartKind {
+    pub const ALL: [PartKind; 14] = [
+        PartKind::Mouth,
+        PartKind::Gut,
+        PartKind::Muscle,
+        PartKind::Fin,
+        PartKind::Leg,
+        PartKind::Cilia,
+        PartKind::Skeleton,
+        PartKind::Fat,
+        PartKind::Integument,
+        PartKind::Armour,
+        PartKind::Eye,
+        PartKind::Chemoreceptor,
+        PartKind::Neural,
+        PartKind::Gonad,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PartKind::Mouth => "mouth",
+            PartKind::Gut => "gut",
+            PartKind::Muscle => "muscle",
+            PartKind::Fin => "fins",
+            PartKind::Leg => "legs",
+            PartKind::Cilia => "cilia",
+            PartKind::Skeleton => "skeleton",
+            PartKind::Fat => "fat store",
+            PartKind::Integument => "skin",
+            PartKind::Armour => "armour",
+            PartKind::Eye => "eyes",
+            PartKind::Chemoreceptor => "smell",
+            PartKind::Neural => "neurons",
+            PartKind::Gonad => "gonads",
+        }
+    }
+
+    /// Upkeep at rest, W per kg of the part, for a 1 kg body at its working
+    /// temperature (brain and gut are costly; fat and bone almost free).
+    pub fn upkeep(self) -> f64 {
+        match self {
+            PartKind::Mouth => 1.0,
+            PartKind::Gut => 6.0,
+            PartKind::Muscle => 1.2,
+            PartKind::Fin | PartKind::Leg | PartKind::Cilia => 1.0,
+            PartKind::Skeleton => 0.3,
+            PartKind::Fat => 0.05,
+            PartKind::Integument => 0.5,
+            PartKind::Armour => 0.1,
+            PartKind::Eye => 4.0,
+            PartKind::Chemoreceptor => 3.0,
+            PartKind::Neural => 15.0,
+            PartKind::Gonad => 2.0,
+        }
+    }
+}
+
+/// One part: its kind, its share of adult body mass (relative weight), and
+/// two kind-specific parameters (0–1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartGene {
+    pub kind: PartKind,
+    pub weight: f32,
+    pub a: f32,
+    pub b: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimalGenome {
+    pub parts: Vec<PartGene>,
+    /// Adult body mass, kg.
+    pub adult_mass: f32,
+    /// Mass at birth or hatching, kg.
+    pub offspring_mass: f32,
+    /// Share of adult mass at which breeding starts.
+    pub maturity: f32,
+    /// How fast it grows, relative to a typical animal of its size.
+    pub growth_rate: f32,
+    /// 0 = cold-blooded (body at the surroundings' temperature), 1 = warm-blooded
+    /// (keeps 37 °C, at a high metabolic cost).
+    pub endothermy: f32,
+    /// Best working temperature for a cold-blooded body, K.
+    pub temp_optimum: f32,
+    /// Energy put into repairing damage, 0–1: slows ageing, costs upkeep.
+    pub repair: f32,
+    /// How it moves when there is no brain yet (Phase 4): share of time
+    /// moving, and how often it turns (random-walk forager).
+    pub activity: f32,
+    pub turning: f32,
+}
+
+impl AnimalGenome {
+    /// Mass share of each part kind (normalised over the parts present).
+    pub fn shares(&self) -> [f64; PartKind::ALL.len()] {
+        let mut s = [0.0; PartKind::ALL.len()];
+        for p in &self.parts {
+            s[p.kind.index()] += p.weight.max(0.0) as f64;
+        }
+        let total: f64 = s.iter().sum::<f64>().max(1e-12);
+        s.map(|x| x / total)
+    }
+
+    /// Mass-weighted mean of a parameter over parts of one kind (0 if none).
+    pub fn param(&self, kind: PartKind, which: fn(&PartGene) -> f32) -> f64 {
+        let (mut sum, mut w) = (0.0, 0.0);
+        for p in self.parts.iter().filter(|p| p.kind == kind) {
+            sum += which(p) as f64 * p.weight as f64;
+            w += p.weight as f64;
+        }
+        if w > 0.0 { sum / w } else { 0.0 }
+    }
+
+    pub fn has(&self, kind: PartKind) -> bool {
+        self.parts.iter().any(|p| p.kind == kind && p.weight > 0.0)
+    }
+
+    /// A small cold-blooded grazer of soft plants: a land snail or slug.
+    pub fn grazer() -> Self {
+        AnimalGenome {
+            parts: vec![
+                part(PartKind::Mouth, 0.03, 0.3, 0.0),
+                part(PartKind::Gut, 0.15, 0.4, 0.1),
+                // A muscular foot: it crawls, it has no legs.
+                part(PartKind::Muscle, 0.4, 0.0, 0.0),
+                part(PartKind::Skeleton, 0.05, 0.0, 0.0),
+                part(PartKind::Fat, 0.1, 0.0, 0.0),
+                part(PartKind::Integument, 0.1, 0.1, 0.0),
+                part(PartKind::Armour, 0.12, 0.0, 0.0),
+                part(PartKind::Chemoreceptor, 0.01, 0.0, 0.0),
+                part(PartKind::Neural, 0.005, 0.0, 0.0),
+                part(PartKind::Gonad, 0.04, 0.0, 0.0),
+            ],
+            adult_mass: 0.02,
+            offspring_mass: 0.0002,
+            maturity: 0.5,
+            growth_rate: 1.0,
+            endothermy: 0.0,
+            temp_optimum: 290.0,
+            repair: 0.3,
+            // A few metres a night (snails mostly sit and rasp).
+            activity: 0.05,
+            turning: 0.5,
+        }
+    }
+
+    /// A warm-blooded browser with fibre-digesting gut partners, deer-sized.
+    pub fn browser() -> Self {
+        AnimalGenome {
+            parts: vec![
+                part(PartKind::Mouth, 0.02, 0.5, 0.0),
+                part(PartKind::Gut, 0.15, 0.8, 0.1),
+                part(PartKind::Muscle, 0.4, 0.0, 0.0),
+                part(PartKind::Leg, 0.08, 0.0, 0.0),
+                part(PartKind::Skeleton, 0.12, 0.0, 0.0),
+                part(PartKind::Fat, 0.08, 0.0, 0.0),
+                part(PartKind::Integument, 0.08, 0.5, 0.0),
+                part(PartKind::Eye, 0.003, 0.0, 0.0),
+                part(PartKind::Chemoreceptor, 0.002, 0.0, 0.0),
+                part(PartKind::Neural, 0.004, 0.0, 0.0),
+                part(PartKind::Gonad, 0.02, 0.0, 0.0),
+            ],
+            adult_mass: 60.0,
+            offspring_mass: 4.0,
+            maturity: 0.7,
+            growth_rate: 1.0,
+            endothermy: 1.0,
+            temp_optimum: 310.0,
+            repair: 0.5,
+            // Walking ~3% of the day: a few km, as deer do (Garland 1983).
+            activity: 0.03,
+            turning: 0.3,
+        }
+    }
+
+    /// A small filter feeder that strains plankton from water (a sponge- or
+    /// rotifer-like first animal).
+    pub fn filter_feeder() -> Self {
+        AnimalGenome {
+            parts: vec![
+                part(PartKind::Mouth, 0.1, 0.2, 1.0),
+                part(PartKind::Gut, 0.2, 0.0, 0.5),
+                part(PartKind::Muscle, 0.15, 0.0, 0.0),
+                part(PartKind::Cilia, 0.1, 0.0, 0.0),
+                part(PartKind::Skeleton, 0.1, 0.0, 0.0),
+                part(PartKind::Fat, 0.1, 0.0, 0.0),
+                part(PartKind::Integument, 0.2, 0.0, 0.0),
+                part(PartKind::Gonad, 0.05, 0.0, 0.0),
+            ],
+            adult_mass: 0.001,
+            offspring_mass: 0.000_02,
+            maturity: 0.5,
+            growth_rate: 1.0,
+            endothermy: 0.0,
+            temp_optimum: 288.0,
+            repair: 0.2,
+            activity: 0.1,
+            turning: 0.8,
+        }
+    }
+
+    /// A copy with one or two changes: a part's size or parameters, a life
+    /// history gene, or (structural) a part duplicated or lost.
+    pub fn mutant(&self, rng: &mut Rng, structural: bool) -> AnimalGenome {
+        let mut g = self.clone();
+        if structural && !g.parts.is_empty() {
+            let k = rng.below(g.parts.len() as u64) as usize;
+            if rng.chance(0.6) {
+                // Duplicate a part; the copy is free to diverge.
+                let mut copy = g.parts[k];
+                copy.weight *= 0.5;
+                g.parts[k].weight *= 0.5;
+                g.parts.push(copy);
+            } else if g.parts.len() > 3 {
+                g.parts.remove(k);
+            }
+            if rng.chance(0.2) {
+                // A brand-new part, small at first.
+                let kind = PartKind::ALL[rng.below(PartKind::ALL.len() as u64) as usize];
+                g.parts
+                    .push(part(kind, 0.01, rng.f64() as f32, rng.f64() as f32));
+            }
+            return g;
+        }
+        let n = |rng: &mut Rng, sd: f64| (rng.normal() * sd) as f32;
+        let logn = |v: f32, rng: &mut Rng, sd: f64| (v as f64 * (rng.normal() * sd).exp()) as f32;
+        for _ in 0..1 + rng.below(2) {
+            match rng.below(10) {
+                0..=2 if !g.parts.is_empty() => {
+                    let k = rng.below(g.parts.len() as u64) as usize;
+                    let p = &mut g.parts[k];
+                    match rng.below(3) {
+                        0 => p.weight = logn(p.weight, rng, 0.15).clamp(1e-4, 10.0),
+                        1 => p.a = (p.a + n(rng, 0.06)).clamp(0.0, 1.0),
+                        _ => p.b = (p.b + n(rng, 0.06)).clamp(0.0, 1.0),
+                    }
+                }
+                3 => g.adult_mass = logn(g.adult_mass, rng, 0.15).clamp(1e-6, 1e5),
+                4 => {
+                    g.offspring_mass =
+                        logn(g.offspring_mass, rng, 0.15).clamp(1e-7, 0.5 * g.adult_mass);
+                }
+                5 => g.maturity = (g.maturity + n(rng, 0.04)).clamp(0.1, 0.95),
+                6 => g.growth_rate = logn(g.growth_rate, rng, 0.1).clamp(0.1, 5.0),
+                7 => g.endothermy = (g.endothermy + n(rng, 0.05)).clamp(0.0, 1.0),
+                8 => {
+                    if rng.chance(0.5) {
+                        g.temp_optimum = (g.temp_optimum + n(rng, 2.0)).clamp(260.0, 320.0);
+                    } else {
+                        g.repair = (g.repair + n(rng, 0.05)).clamp(0.0, 1.0);
+                    }
+                }
+                _ => {
+                    if rng.chance(0.5) {
+                        g.activity = (g.activity + n(rng, 0.05)).clamp(0.0, 1.0);
+                    } else {
+                        g.turning = (g.turning + n(rng, 0.05)).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+        g.offspring_mass = g.offspring_mass.min(0.5 * g.adult_mass);
+        g
+    }
+
+    /// How different two genomes are (0 = identical).
+    pub fn distance(&self, o: &AnimalGenome) -> f64 {
+        let a = self.shares();
+        let b = o.shares();
+        let parts: f64 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum();
+        let ln = |x: f32, y: f32| ((x.max(1e-12) / y.max(1e-12)) as f64).ln().abs();
+        parts * 3.0
+            + ln(self.adult_mass, o.adult_mass)
+            + ln(self.offspring_mass, o.offspring_mass) * 0.5
+            + (self.endothermy - o.endothermy).abs() as f64
+            + ((self.temp_optimum - o.temp_optimum).abs() / 10.0) as f64
+            + (self.activity - o.activity).abs() as f64
+    }
+}
+
+fn part(kind: PartKind, weight: f32, a: f32, b: f32) -> PartGene {
+    PartGene { kind, weight, a, b }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shares_sum_to_one_and_mutants_stay_sane() {
+        let mut rng = Rng::from_seed(1);
+        let mut g = AnimalGenome::browser();
+        for i in 0..3000 {
+            g = g.mutant(&mut rng, i % 10 == 0);
+            let s = g.shares();
+            assert!((s.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+            assert!(g.offspring_mass <= 0.5 * g.adult_mass);
+            assert!(!g.parts.is_empty());
+        }
+        assert!(g.distance(&AnimalGenome::browser()) > 0.0);
+    }
+}

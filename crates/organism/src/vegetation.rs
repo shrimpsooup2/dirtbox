@@ -61,12 +61,12 @@ const WOOD_UPKEEP: f64 = 0.03;
 /// Extra carbon burned to build new tissue.
 const GROWTH_COST: f64 = 0.25;
 /// Carbon per nitrogen in each tissue.
-const LEAF_CN: f64 = 25.0;
+pub const LEAF_CN: f64 = 25.0;
 const ROOT_CN: f64 = 40.0;
 const WOOD_CN: f64 = 250.0;
 const SEED_CN: f64 = 20.0;
 /// Phosphorus per nitrogen.
-const P_PER_N: f64 = 1.0 / 15.0;
+pub const P_PER_N: f64 = 1.0 / 15.0;
 /// Sugar burned per mol of nitrogen fixed by root partners.
 const FIXATION_COST: f64 = 6.0;
 /// Nitrogen pulled back from leaves before they fall.
@@ -365,6 +365,59 @@ impl Vegetation {
 
     pub fn is_alive(&self) -> bool {
         self.cells.iter().any(|c| !c.is_empty())
+    }
+
+    /// Leaf carbon an eater reaching `reach` m above the ground can get at in
+    /// a cell, mol C m⁻². Leaves are spread over a plant's height, so a short
+    /// eater reaches all of a herb but only the lowest part of a tree.
+    pub fn reachable_leaves(&self, cell: CellId, reach: f64) -> f64 {
+        self.cells[cell as usize]
+            .iter()
+            .map(|c| c.leaf * (reach / c.height.max(1e-6)).min(1.0))
+            .sum()
+    }
+
+    /// Eats up to `amount` mol C m⁻² of the leaves within `reach` in a cell,
+    /// from each cohort in proportion to what it offers. Returns what was
+    /// taken: (mol C m⁻², mol N m⁻²). The plants keep their stems and roots
+    /// and regrow leaves from their stores.
+    pub fn graze(&mut self, cell: CellId, reach: f64, amount: f64) -> (f64, f64) {
+        let offered = self.reachable_leaves(cell, reach);
+        if offered <= 0.0 || amount <= 0.0 {
+            return (0.0, 0.0);
+        }
+        // Guard: never more than is there.
+        let share = (amount / offered).min(1.0);
+        let mut taken = 0.0;
+        for c in &mut self.cells[cell as usize] {
+            let bite = c.leaf * (reach / c.height.max(1e-6)).min(1.0) * share;
+            c.leaf -= bite;
+            taken += bite;
+        }
+        (taken, taken / LEAF_CN)
+    }
+
+    /// Takes up to `amount` mol C m⁻² of litter from a cell with its share of
+    /// the litter's nitrogen. Returns (mol C m⁻², mol N m⁻²).
+    pub fn take_litter(&mut self, cell: CellId, amount: f64) -> (f64, f64) {
+        let i = cell as usize;
+        let have = self.litter[i];
+        if have <= 0.0 || amount <= 0.0 {
+            return (0.0, 0.0);
+        }
+        // Guard: never more than is there.
+        let share = (amount / have).min(1.0);
+        let c = have * share;
+        let n = self.litter_n[i] * share;
+        self.litter[i] -= c;
+        self.litter_n[i] -= n;
+        (c, n)
+    }
+
+    /// Adds dead matter (dung, carcasses) to a cell's litter, mol m⁻².
+    pub fn add_litter(&mut self, cell: CellId, carbon: f64, nitrogen: f64) {
+        self.litter[cell as usize] += carbon;
+        self.litter_n[cell as usize] += nitrogen;
     }
 
     /// Plant and litter carbon, mol C (conserved with the air's CO₂).

@@ -1,7 +1,9 @@
 //! Multicellular life (design §6.2, §7). Phase 3 brings producers: plants,
 //! mosses and seaweeds as cohorts in every cell, descended from colonies of
-//! photosynthetic microbes. Motile bodies and brains follow in later phases.
+//! photosynthetic microbes. Phase 4 brings animals: motile bodies with real
+//! physiology. Brains follow in Phase 5.
 
+pub mod animal;
 pub mod plant;
 pub mod vegetation;
 

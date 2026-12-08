@@ -4,9 +4,11 @@ use std::time::{Duration, Instant};
 
 use dirtbox_chemistry::{Biosphere, Environment, LifeParams, Milestone, MutationRates};
 use dirtbox_climate::{Climate, ClimateParams, StepInputs, StepMode};
+use dirtbox_core::lineage::LineageId;
 use dirtbox_core::{Calendar, PlanetClock, Rng, SimTime, TimeModel};
 use dirtbox_grid::CellId;
 use dirtbox_grid::GeodesicGrid;
+use dirtbox_organism::animal::{AnimalContext, AnimalGenome, AnimalParams, Animals};
 use dirtbox_organism::{PlantGenome, Vegetation, VegetationParams};
 use dirtbox_planet::{Brush, PlanetParams, Preset, Terrain};
 
@@ -36,6 +38,7 @@ pub struct WorldConfig {
     /// Natural mutation rates of microbes, before the player's multipliers.
     pub mutation_rates: MutationRates,
     pub vegetation: VegetationParams,
+    pub animals: AnimalParams,
 }
 
 impl Default for WorldConfig {
@@ -60,6 +63,7 @@ impl WorldConfig {
             life: LifeParams::default(),
             mutation_rates: MutationRates::default(),
             vegetation: VegetationParams::default(),
+            animals: AnimalParams::default(),
         }
     }
 }
@@ -84,6 +88,7 @@ pub struct WorldState {
     pub climate: Climate,
     pub life: Biosphere,
     pub vegetation: Vegetation,
+    pub animals: Animals,
 }
 
 impl WorldState {
@@ -165,6 +170,7 @@ impl WorldState {
         h.write_f64(self.planet.atmosphere.ch4);
         self.life.hash_words(&mut |w| h.write_u64(w));
         self.vegetation.hash_words(&mut |w| h.write_u64(w));
+        self.animals.hash_words(&mut |w| h.write_u64(w));
     }
 
     /// Advances the climate over `[start, start + dt)` of planet time.
@@ -220,6 +226,57 @@ impl WorldState {
         self.climate
             .canopy
             .copy_from_slice(self.vegetation.leaf_area());
+    }
+
+    /// Steps the animals due at `now` (sim clock) and applies their breath
+    /// to the atmosphere.
+    pub fn step_animals(&mut self, now: SimTime) {
+        let ctx = AnimalContext {
+            grid: &self.grid,
+            terrain: &self.terrain,
+            climate: &self.climate,
+            planet: &self.planet,
+            now: now.quanta(),
+            planet_seconds: self.planet_clock.planet_seconds_at(now),
+            plant_rate: self.vegetation.params.time_lapse * self.time_model.season_speed,
+            microbe_rate: self.time_model.season_speed,
+            finest: self.time_model.finest_step,
+            coarsest: self.time_model.coarsest_step,
+            mutation_multiplier: self.evolution.mutation_multiplier,
+            structural_multiplier: self.evolution.structural_multiplier,
+        };
+        let change = self
+            .animals
+            .step(&ctx, &mut self.vegetation, &mut self.life);
+        change.apply(&mut self.planet);
+    }
+
+    /// Puts `count` young adults of a new animal lineage in `cells` (seeding
+    /// tool), drawing their bodies' carbon and nitrogen from the air. Use
+    /// [`World::introduce_animals`] so that the animals' clock runs.
+    pub fn introduce_animals(
+        &mut self,
+        cells: &[CellId],
+        genome: AnimalGenome,
+        count: usize,
+    ) -> LineageId {
+        let ctx = AnimalContext {
+            grid: &self.grid,
+            terrain: &self.terrain,
+            climate: &self.climate,
+            planet: &self.planet,
+            now: self.now.quanta(),
+            planet_seconds: self.planet_seconds(),
+            plant_rate: self.vegetation.params.time_lapse * self.time_model.season_speed,
+            microbe_rate: self.time_model.season_speed,
+            finest: self.time_model.finest_step,
+            coarsest: self.time_model.coarsest_step,
+            mutation_multiplier: self.evolution.mutation_multiplier,
+            structural_multiplier: self.evolution.structural_multiplier,
+        };
+        let (id, change) = self.animals.introduce(&ctx, cells, genome, count);
+        change.apply(&mut self.planet);
+        id
     }
 
     /// Plant years per planet year (see `VegetationParams::time_lapse`).
@@ -317,6 +374,30 @@ impl System for ClimateSystem {
     }
 }
 
+/// Runs the animals on the sim clock (design §12.3): each steps at its own
+/// level, 0.25–16 s; the system ticks at the finest level anyone is on, and
+/// coarser steppers only step on their own boundaries.
+pub struct AnimalSystem;
+
+impl System for AnimalSystem {
+    fn name(&self) -> &'static str {
+        "animals"
+    }
+
+    fn cadence(&self, state: &WorldState) -> Cadence {
+        let level = state
+            .animals
+            .finest_level()
+            .map(dirtbox_core::StepLevel::new)
+            .unwrap_or(state.time_model.coarsest_step);
+        Cadence::sim_seconds(level.seconds())
+    }
+
+    fn run(&mut self, state: &mut WorldState, ctx: &StepContext) {
+        state.step_animals(ctx.now);
+    }
+}
+
 /// Runs chemistry and microbes once per planet day (design §12.3: strain
 /// fields step at planet-day resolution in fast eras).
 pub struct LifeSystem;
@@ -387,6 +468,7 @@ impl World {
         let calendar = config.planet.calendar();
         let life = Biosphere::new(&grid, &terrain, &config.planet, config.life, config.seed);
         let vegetation = Vegetation::new(grid.cell_count(), config.vegetation, config.seed);
+        let animals = Animals::new(config.animals, config.seed);
         let mut state = WorldState {
             seed: config.seed,
             now: SimTime::ZERO,
@@ -403,6 +485,7 @@ impl World {
             climate,
             life,
             vegetation,
+            animals,
         };
         if config.seed_life {
             state.seed_life();
@@ -547,6 +630,31 @@ impl World {
     /// Seeds base bacteria at the strongest vents. Returns the cells seeded.
     pub fn seed_life(&mut self) -> Vec<CellId> {
         self.state.seed_life()
+    }
+
+    /// Puts `count` young adults of a new animal lineage in `cells` and
+    /// starts the animals' clock if it isn't running. Returns the lineage.
+    pub fn introduce_animals(
+        &mut self,
+        cells: &[CellId],
+        genome: AnimalGenome,
+        count: usize,
+    ) -> LineageId {
+        let id = self.state.introduce_animals(cells, genome, count);
+        if !self.system_names().any(|n| n == "animals") {
+            self.add_system(Box::new(AnimalSystem));
+        } else {
+            // The clock may be idling at a coarse pace; let it pick up the
+            // newcomers' levels.
+            let now = self.state.now;
+            for slot in &mut self.slots {
+                if slot.system.name() == "animals" {
+                    let cadence = slot.system.cadence(&self.state);
+                    slot.next_due = slot.next_due.min(self.state.next_due(cadence, now));
+                }
+            }
+        }
+        id
     }
 
     /// Runs until `milestone` is reached, `max_years` planet years pass, or
