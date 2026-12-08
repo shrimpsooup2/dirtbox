@@ -119,6 +119,10 @@ pub struct Genome {
     pub differentiation: f32,
     /// Built from two cells by endosymbiosis.
     pub complex: bool,
+    /// Centre of the photosynthetic pigments' absorption, nm (only matters
+    /// with a photosynthesis module). Light outside the pigments' two peaks
+    /// passes by unused, so pigments evolve toward the star's light.
+    pub pigment: f32,
 }
 
 impl Genome {
@@ -139,6 +143,7 @@ impl Genome {
             toxin: 0.0,
             differentiation: 0.0,
             complex: false,
+            pigment: 600.0,
         }
     }
 
@@ -197,6 +202,7 @@ impl Genome {
             + (self.adhesion - o.adhesion).abs() as f64
             + (self.toxin - o.toxin).abs() as f64
             + (self.differentiation - o.differentiation).abs() as f64
+            + ((self.pigment - o.pigment).abs() / 50.0) as f64
     }
 
     /// A copy with small random changes to existing genes.
@@ -206,7 +212,7 @@ impl Genome {
         let changes = 1 + rng.below(2);
         for _ in 0..changes {
             let n = |rng: &mut Rng, sd: f64| (rng.normal() * sd) as f32;
-            match rng.below(9) {
+            match rng.below(10) {
                 0 | 1 => {
                     // Improve or worsen one of the modules it has.
                     let present: Vec<usize> =
@@ -221,6 +227,7 @@ impl Genome {
                 5 => g.size = (g.size * (n(rng, 0.12) as f64).exp() as f32).clamp(0.3, 30.0),
                 6 => g.motility = (g.motility + n(rng, 0.05)).clamp(0.0, 1.0),
                 7 => g.dormancy = (g.dormancy + n(rng, 0.05)).clamp(0.0, 1.0),
+                8 => g.pigment = (g.pigment + n(rng, 15.0)).clamp(350.0, 1050.0),
                 _ => match rng.below(3) {
                     0 => g.adhesion = (g.adhesion + n(rng, 0.05)).clamp(0.0, 1.0),
                     1 => g.toxin = (g.toxin + n(rng, 0.05)).clamp(0.0, 1.0),

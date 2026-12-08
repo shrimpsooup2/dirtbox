@@ -140,6 +140,7 @@ pub enum Overlay {
     LeafCover,
     CanopyHeight,
     GrowthForms,
+    LeafColour,
 }
 
 /// What a strain mainly lives on, for the metabolism map.
@@ -265,7 +266,7 @@ impl Legend {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 23] = [
+    pub const ALL: [Overlay; 24] = [
         Overlay::Satellite,
         Overlay::Elevation,
         Overlay::Temperature,
@@ -281,6 +282,7 @@ impl Overlay {
         Overlay::LeafCover,
         Overlay::CanopyHeight,
         Overlay::GrowthForms,
+        Overlay::LeafColour,
         Overlay::Biomass,
         Overlay::Metabolism,
         Overlay::Diversity,
@@ -310,6 +312,7 @@ impl Overlay {
             Overlay::LeafCover => "Plants: leaf cover",
             Overlay::CanopyHeight => "Plants: canopy height",
             Overlay::GrowthForms => "Plants: growth form",
+            Overlay::LeafColour => "Plants: leaf colour",
             Overlay::Biomass => "Microbes: biomass",
             Overlay::Metabolism => "Microbes: main metabolism",
             Overlay::Diversity => "Microbes: diversity",
@@ -366,6 +369,9 @@ impl Overlay {
                     Overlay::GrowthForms => veg.dominant(cell).map_or(-1.0, |c| {
                         let g = &veg.lineage(c.lineage).unwrap().genome;
                         GrowthForm::ALL.iter().position(|&f| f == g.form()).unwrap() as f64
+                    }),
+                    Overlay::LeafColour => veg.dominant(cell).map_or(-1.0, |c| {
+                        veg.lineage(c.lineage).unwrap().genome.pigment as f64
                     }),
                     // g C per m².
                     Overlay::Biomass => life.biomass(cell) * 12.0,
@@ -583,6 +589,20 @@ impl Overlay {
                     "The growth form holding the most plant carbon in each cell.",
                 ),
             ),
+            Overlay::LeafColour => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.0 {
+                            empty(ocean[i])
+                        } else {
+                            leaf_colour(values[i] as f64, 0.8)
+                        }
+                    })
+                    .collect(),
+                Legend::none(
+                    "The colour of the main plants' leaves: the light their pigments don't absorb. Earth's plants absorb blue and red and look green; under a red star they shift to catch redder light.",
+                ),
+            ),
             Overlay::Biomass => (
                 (0..n)
                     .map(|i| {
@@ -735,6 +755,20 @@ pub fn growth_form_colour(f: GrowthForm) -> Rgb {
     })
 }
 
+/// Display colour of leaves with a pigment centred at `pigment_nm`, at a
+/// given brightness (0–1).
+pub fn leaf_colour(pigment_nm: f64, brightness: f64) -> Rgb {
+    let rgb = dirtbox_planet::pigment_colour(pigment_nm, dirtbox_planet::OXYGENIC_RED_LIMIT_NM);
+    // Exaggerate the hue a little: leaves reflect little light overall.
+    let min = rgb.iter().copied().fold(f64::MAX, f64::min);
+    let max = rgb.iter().copied().fold(1e-9, f64::max);
+    let span = (max - min).max(1e-9);
+    rgb.map(|c| {
+        let v = (0.25 + 0.75 * (c - min) / span) * brightness;
+        (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8
+    })
+}
+
 /// Cells without life on the life maps: dark water, grey land.
 fn empty(ocean: bool) -> Rgb {
     hex(if ocean { ZONE_OCEAN } else { PLAIN })
@@ -763,12 +797,18 @@ fn satellite(state: &WorldState, i: usize) -> Rgb {
         let ground = lerp(hex(0xc8aa78), hex(0x6e5b48), wet);
         let ground = lerp(ground, hex(0x8c8782), height);
         let ground = lerp(ground, hex(0x4a4a33), life * 0.6);
-        // Plants: grassland light green, forest dark green.
+        // Plants, coloured by what their pigments reflect; forests are darker
+        // (their crowns shade each other).
         let veg = &state.vegetation;
         let cover = 1.0 - (-0.5 * veg.leaf_area()[i] as f32).exp();
         let canopy = (veg.canopy_height(cell) as f32 / 15.0).clamp(0.0, 1.0);
-        let green = lerp(hex(0x7d9a46), hex(0x24452a), canopy.sqrt());
-        let ground = lerp(ground, green, cover * 0.95);
+        let leaves = veg.dominant(cell).map_or(hex(0x7d9a46), |c| {
+            leaf_colour(
+                veg.lineage(c.lineage).unwrap().genome.pigment as f64,
+                0.6 - 0.35 * canopy.sqrt() as f64,
+            )
+        });
+        let ground = lerp(ground, leaves, cover * 0.95);
         let snow = (c.snow[i] / 60.0).clamp(0.0, 1.0) as f32;
         let ground = lerp(ground, hex(0xf2f4f6), snow);
         // Big rivers show as blue threads.
@@ -802,6 +842,7 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
         Overlay::LeafCover => format!("LAI {value:.2}"),
         Overlay::CanopyHeight => format!("{} m", significant(value)),
         Overlay::GrowthForms => return None,
+        Overlay::LeafColour => format!("pigment centred at {value:.0} nm"),
         Overlay::Diversity => format!("{value:.1} strains (effective)"),
         Overlay::Oxygen => format!("{}% of saturation", significant(value)),
         Overlay::Organics => format!("{} mol C/m²", significant(value)),

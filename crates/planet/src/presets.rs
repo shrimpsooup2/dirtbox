@@ -1,6 +1,7 @@
 //! Ready-made worlds (design §11.1). Every value can be edited afterwards.
 
 use crate::params::{Atmosphere, Body, Orbit, PlanetParams, Rotation, Star, TerrainParams};
+use crate::stars::{Arrangement, Companion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
@@ -11,10 +12,12 @@ pub enum Preset {
     SuperEarth,
     OceanWorld,
     Snowball,
+    TwinSuns,
+    DistantCompanion,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 7] = [
+    pub const ALL: [Preset; 9] = [
         Preset::EarthModern,
         Preset::EarlyEarth,
         Preset::ColdDesert,
@@ -22,6 +25,8 @@ impl Preset {
         Preset::SuperEarth,
         Preset::OceanWorld,
         Preset::Snowball,
+        Preset::TwinSuns,
+        Preset::DistantCompanion,
     ];
 
     pub fn name(self) -> &'static str {
@@ -33,6 +38,8 @@ impl Preset {
             Preset::SuperEarth => "Super-Earth",
             Preset::OceanWorld => "Ocean world",
             Preset::Snowball => "Snowball",
+            Preset::TwinSuns => "Twin suns",
+            Preset::DistantCompanion => "Second sun far away",
         }
     }
 
@@ -56,6 +63,14 @@ impl Preset {
             Preset::Snowball => {
                 "Earth with little CO₂ and a slightly fainter Sun, starting frozen over."
             }
+            Preset::TwinSuns => {
+                "A yellow and an orange star circle each other every week; the planet circles both \
+                 and sees two suns rise together, sometimes eclipsing each other."
+            }
+            Preset::DistantCompanion => {
+                "Earth around a Sun-like star, with an orange companion star 23 AU away on a long \
+                 elliptical orbit: a dazzling point of light that brightens the night."
+            }
         }
     }
 
@@ -66,10 +81,8 @@ impl Preset {
 
     pub fn params(self) -> PlanetParams {
         let earth = PlanetParams {
-            star: Star {
-                mass: 1.0,
-                luminosity_factor: 1.0,
-            },
+            star: Star::sun(),
+            companion: None,
             orbit: Orbit {
                 semi_major_axis: 1.000_001,
                 eccentricity: 0.0167,
@@ -103,8 +116,10 @@ impl Preset {
         match self {
             Preset::EarthModern => earth,
             Preset::EarlyEarth => PlanetParams {
+                // The young Sun: fainter, but spinning fast and far more active.
                 star: Star {
                     luminosity_factor: 0.8,
+                    activity: 0.5,
                     ..earth.star
                 },
                 rotation: Rotation {
@@ -157,9 +172,12 @@ impl Preset {
                 ..earth
             },
             Preset::TidallyLocked => PlanetParams {
+                // Red dwarfs stay magnetically active (flaring) for billions
+                // of years.
                 star: Star {
                     mass: 0.3,
                     luminosity_factor: 1.0,
+                    activity: 0.6,
                 },
                 // Placed where it receives about Earth's flux.
                 orbit: Orbit {
@@ -221,6 +239,41 @@ impl Preset {
                     co2: 0.000_1,
                     ..earth.atmosphere
                 },
+                ..earth
+            },
+            Preset::TwinSuns => PlanetParams {
+                // An orange K dwarf circling a Sun-like star every ~week.
+                companion: Some(Companion {
+                    star: Star {
+                        mass: 0.6,
+                        luminosity_factor: 1.0,
+                        activity: 0.3,
+                    },
+                    arrangement: Arrangement::Close,
+                    separation: 0.08,
+                    eccentricity: 0.1,
+                    phase: 0.0,
+                }),
+                // Placed where the pair gives about Earth's sunlight.
+                orbit: Orbit {
+                    semi_major_axis: 1.063,
+                    ..earth.orbit
+                },
+                ..earth
+            },
+            Preset::DistantCompanion => PlanetParams {
+                // Like α Centauri B seen from a planet of α Centauri A.
+                companion: Some(Companion {
+                    star: Star {
+                        mass: 0.9,
+                        luminosity_factor: 1.0,
+                        activity: 0.15,
+                    },
+                    arrangement: Arrangement::Distant,
+                    separation: 23.0,
+                    eccentricity: 0.52,
+                    phase: 1.0,
+                }),
                 ..earth
             },
         }

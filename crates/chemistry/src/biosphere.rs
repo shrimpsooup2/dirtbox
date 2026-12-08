@@ -291,7 +291,8 @@ impl Biosphere {
         &mut self.pools
     }
 
-    /// Usable light at each cell's surface in the last step (daily mean),
+    /// Starlight at each cell's surface in the last step (daily mean, all
+    /// wavelengths),
     /// W m⁻². Empty before the first step.
     pub fn light(&self) -> &[f64] {
         &self.light
@@ -505,9 +506,11 @@ impl Biosphere {
 
     /// Usable light at the surface of each cell, W m⁻² (daily mean on a
     /// spinning planet).
+    /// Starlight reaching the surface of each cell from every star, all
+    /// wavelengths, W m⁻² (daily mean on a spinning planet).
     fn surface_light(&mut self, env: &Environment, dt: f64) -> Vec<f64> {
         let planet = env.planet;
-        let sun = planet.sun_state(env.start + dt / 2.0);
+        let suns = planet.suns(env.start + dt / 2.0);
         if self.latitudes.len() != env.grid.cell_count() {
             self.latitudes = env
                 .grid
@@ -518,19 +521,23 @@ impl Biosphere {
         let latitudes = &self.latitudes;
         let slow = planet.rotation.tidally_locked
             || planet.solar_day_seconds().is_none_or(|d| d > 4.0 * DAY);
-        let par = planet.star.par_fraction();
         let c = env.climate;
         env.grid
             .cells()
             .map(|cell| {
                 let i = cell as usize;
                 let pos = env.grid.position(cell);
-                let top = if slow {
-                    instantaneous_insolation(&sun, pos)
-                } else {
-                    daily_mean_insolation(sun.flux, latitudes[i], sun.declination)
-                };
-                let mut light = top * 0.75 * (1.0 - 0.5 * c.cloud[i]) * par;
+                let top: f64 = suns
+                    .iter()
+                    .map(|sun| {
+                        if slow {
+                            instantaneous_insolation(sun, pos)
+                        } else {
+                            daily_mean_insolation(sun.flux, latitudes[i], sun.declination)
+                        }
+                    })
+                    .sum();
+                let mut light = top * 0.75 * (1.0 - 0.5 * c.cloud[i]);
                 if env.terrain.is_ocean(cell) {
                     if c.is_ice_covered(cell) {
                         light *= 0.05;
@@ -589,12 +596,16 @@ impl Biosphere {
         let ocean = env.terrain.ocean_mask();
         let ocean_area: f64 = (0..n).filter(|&i| ocean[i]).map(|i| geo.area[i]).sum();
         let light = self.surface_light(env, dt);
+        let spectrum = planet.spectrum(env.start + dt / 2.0);
+        let bands = spectrum.surface;
         self.light.clone_from(&light);
         let wet = Self::wetness(env);
         let mixed = self.params.mixed_layer;
         let o2_saturated = O2_SATURATION * mixed * air_oxygen;
         let exchange = 1.0 - (-PISTON_VELOCITY * days / mixed).exp();
-        let uv_shield = uv_exposure(air_oxygen);
+        // Harsh UV at the ground: what the stars send, less what the ozone
+        // layer stops.
+        let uv_shield = uv_exposure(air_oxygen) * spectrum.uv_relative;
         let deep_oxic = 1.0 / (1.0 + air_oxygen / 0.05);
         let tectonics = planet.terrain.tectonic_activity;
         let n2_factor = (atm.n2 / 0.78).min(2.0);
@@ -642,6 +653,7 @@ impl Biosphere {
                 },
                 wetness: wet[i],
                 light: light[i],
+                bands,
                 vent: vents[i],
                 oxygen,
                 co2_factor,
@@ -662,7 +674,7 @@ impl Biosphere {
             };
 
             // Sources.
-            let uv = UV_ORGANICS * years * uv_shield * light[i] / 60.0;
+            let uv = UV_ORGANICS * years * uv_shield * light[i] / 150.0;
             let vent = vents[i];
             let organics = (uv + VENT_ORGANICS * vent * years).min(0.5 * w[CO2].max(0.0));
             w[OM] += organics;

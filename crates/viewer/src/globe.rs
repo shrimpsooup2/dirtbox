@@ -41,6 +41,9 @@ in float v_edge;
 flat in float v_hovered;
 uniform vec3 u_eye;
 uniform vec3 u_sun;
+uniform vec3 u_sun_colour;
+uniform vec3 u_sun2;
+uniform vec3 u_sun2_colour;
 uniform float u_sunlit;
 uniform float u_night;
 uniform float u_borders;
@@ -57,11 +60,14 @@ void main() {
 
     // Day side lit by the star with a soft terminator (from the sphere
     // normal, so mountains don't light up at night); relief adds shading.
+    // A second star adds its own (usually much fainter) light.
     float day = smoothstep(-0.08, 0.35, dot(up, u_sun));
+    float day2 = smoothstep(-0.08, 0.35, dot(up, u_sun2));
     float shade = 0.75 + 0.25 * clamp(dot(n, u_sun) / max(dot(up, u_sun), 0.2), 0.0, 1.6);
-    float sunlit = (u_night + (1.0 - u_night) * day) * mix(1.0, shade, u_relief * day);
+    vec3 light = u_sun_colour * day * mix(1.0, shade, u_relief * day) + u_sun2_colour * day2;
+    vec3 sunlit = u_night + (1.0 - u_night) * min(light, vec3(1.2));
     float even = 0.6 + 0.4 * max(dot(n, view), 0.0);
-    vec3 colour = v_colour * mix(even, sunlit, u_sunlit);
+    vec3 colour = v_colour * mix(vec3(even), sunlit, u_sunlit);
 
     float w = fwidth(v_edge);
     float border = smoothstep(1.0 - 1.6 * w, 1.0 - 0.4 * w, v_edge);
@@ -175,6 +181,11 @@ pub struct FrameUniforms {
     pub view_proj: Mat4,
     pub eye: V3,
     pub sun: V3,
+    /// Colour and strength of each star's light (the second is black if
+    /// there is no second star).
+    pub sun_colour: V3,
+    pub sun2: V3,
+    pub sun2_colour: V3,
     pub sunlit: bool,
     /// Brightness of the night side (0–1).
     pub night: f32,
@@ -333,6 +344,11 @@ impl GlobeRenderer {
             gl.uniform_matrix_4_f32_slice(loc("u_view_proj").as_ref(), false, &u.view_proj.0);
             gl.uniform_3_f32(loc("u_eye").as_ref(), u.eye.0, u.eye.1, u.eye.2);
             gl.uniform_3_f32(loc("u_sun").as_ref(), u.sun.0, u.sun.1, u.sun.2);
+            let c = u.sun_colour;
+            gl.uniform_3_f32(loc("u_sun_colour").as_ref(), c.0, c.1, c.2);
+            gl.uniform_3_f32(loc("u_sun2").as_ref(), u.sun2.0, u.sun2.1, u.sun2.2);
+            let c = u.sun2_colour;
+            gl.uniform_3_f32(loc("u_sun2_colour").as_ref(), c.0, c.1, c.2);
             gl.uniform_1_f32(loc("u_sunlit").as_ref(), if u.sunlit { 1.0 } else { 0.0 });
             gl.uniform_1_f32(loc("u_night").as_ref(), u.night);
             gl.uniform_1_f32(loc("u_borders").as_ref(), u.borders);

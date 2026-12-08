@@ -406,17 +406,28 @@ impl Climate {
             .collect();
         let mut report = StepReport::default();
 
-        // --- Sunlight -------------------------------------------------------
+        // --- Sunlight (from every star) ---------------------------------------
         let sun = planet.sun_state(input.start + dt / 2.0);
+        let suns = planet.suns(input.start + dt / 2.0);
         let daily = input.mode == StepMode::DailyMean && !planet.rotation.tidally_locked;
         for c in grid.cells() {
             let pos = grid.position(c);
-            self.insolation[c as usize] = if daily {
-                daily_mean_insolation(sun.flux, pos.latitude(), sun.declination)
-            } else {
-                instantaneous_insolation(&sun, pos)
-            };
+            self.insolation[c as usize] = suns
+                .iter()
+                .map(|s| {
+                    if daily {
+                        daily_mean_insolation(s.flux, pos.latitude(), s.declination)
+                    } else {
+                        instantaneous_insolation(s, pos)
+                    }
+                })
+                .sum();
         }
+        // The colour of the light: snow is dark in the near infrared, and the
+        // sky scatters blue light most.
+        let spectrum = planet.spectrum(input.start + dt / 2.0);
+        let snow_factor = spectrum.snow_albedo_factor();
+        let rayleigh_factor = spectrum.rayleigh_factor();
 
         // --- Wind -----------------------------------------------------------
         let mut theta: Vec<f64> = (0..n)
@@ -448,7 +459,9 @@ impl Climate {
 
         // --- Column physics -------------------------------------------------
         let capacity = self.capacities(terrain, air);
-        let rayleigh = rayleigh_albedo(atm);
+        let rayleigh = rayleigh_albedo(atm) * rayleigh_factor;
+        let albedo_snow = p.albedo_snow * snow_factor;
+        let albedo_sea_ice = p.albedo_sea_ice * snow_factor;
         let ice_capacity = p.ice_cover_thickness;
         for i in 0..n {
             let t = self.temperature[i];
@@ -467,7 +480,7 @@ impl Climate {
             let ice_cover = ocean[i] && self.sea_ice[i] >= ice_capacity;
             let surface_albedo = if ocean[i] {
                 let f = (self.sea_ice[i] / ice_capacity).clamp(0.0, 1.0);
-                p.albedo_ocean + f * (p.albedo_sea_ice - p.albedo_ocean)
+                p.albedo_ocean + f * (albedo_sea_ice - p.albedo_ocean)
             } else if is_lake {
                 p.albedo_ocean
             } else {
@@ -478,7 +491,7 @@ impl Climate {
                 let ground = bare + cover * (ALBEDO_VEGETATION - bare);
                 // Snow on the ground shows less through a canopy.
                 let snow_cover = (self.snow[i] / 50.0).clamp(0.0, 1.0) * (1.0 - 0.6 * cover);
-                ground + snow_cover * (p.albedo_snow - ground)
+                ground + snow_cover * (albedo_snow - ground)
             };
             let albedo = rayleigh
                 + (1.0 - rayleigh)
@@ -1019,12 +1032,17 @@ fn initial_temperature(grid: &GeodesicGrid, planet: &PlanetParams) -> Vec<f64> {
             let pos = grid.position(c);
             let q = (0..samples)
                 .map(|k| {
-                    let sun = planet.sun_state(year * (k as f64 + 0.5) / samples as f64);
-                    if planet.rotation.tidally_locked {
-                        instantaneous_insolation(&sun, pos)
-                    } else {
-                        daily_mean_insolation(sun.flux, pos.latitude(), sun.declination)
-                    }
+                    planet
+                        .suns(year * (k as f64 + 0.5) / samples as f64)
+                        .iter()
+                        .map(|sun| {
+                            if planet.rotation.tidally_locked {
+                                instantaneous_insolation(sun, pos)
+                            } else {
+                                daily_mean_insolation(sun.flux, pos.latitude(), sun.declination)
+                            }
+                        })
+                        .sum::<f64>()
                 })
                 .sum::<f64>()
                 / samples as f64;

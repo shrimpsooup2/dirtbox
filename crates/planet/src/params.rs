@@ -4,16 +4,59 @@ use dirtbox_core::consts::{
     AU, BAR, EARTH_GRAVITY, EARTH_RADIUS, G, SOLAR_LUMINOSITY, SOLAR_MASS, SOLAR_TEMPERATURE,
 };
 
+use crate::stars::{Arrangement, Companion};
+
+/// The Sun's radius, m.
+pub const SOLAR_RADIUS: f64 = 6.957e8;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Star {
-    /// Mass in solar masses.
+    /// Mass in solar masses. Mass sets a main-sequence star's size,
+    /// brightness, temperature and colour.
     pub mass: f64,
     /// Multiplier on main-sequence luminosity: models a young faint star (< 1),
     /// a brightening one (> 1), or a player-forced ice age or heat wave.
     pub luminosity_factor: f64,
+    /// Magnetic activity, 0–1: flares and a hot chromosphere add ultraviolet
+    /// beyond what the star's temperature alone gives. The Sun is ~0.1; young
+    /// red dwarfs are much more active.
+    pub activity: f64,
 }
 
 impl Star {
+    /// A star like the Sun today.
+    pub fn sun() -> Self {
+        Star {
+            mass: 1.0,
+            luminosity_factor: 1.0,
+            activity: 0.1,
+        }
+    }
+
+    /// Radius (m), from R ∝ M^0.8 on the main sequence.
+    pub fn radius(&self) -> f64 {
+        SOLAR_RADIUS * self.mass.powf(0.8)
+    }
+
+    /// Spectral class letter from the surface temperature.
+    pub fn spectral_class(&self) -> char {
+        match self.temperature() {
+            t if t >= 30_000.0 => 'O',
+            t if t >= 10_000.0 => 'B',
+            t if t >= 7_500.0 => 'A',
+            t if t >= 6_000.0 => 'F',
+            t if t >= 5_200.0 => 'G',
+            t if t >= 3_700.0 => 'K',
+            _ => 'M',
+        }
+    }
+
+    /// Approximate colour of the star's light (linear RGB, brightest channel
+    /// 1), from the Planck spectrum across the visible range.
+    pub fn colour(&self) -> [f64; 3] {
+        crate::stars::blackbody_rgb(self.temperature())
+    }
+
     /// Main-sequence luminosity (W) from piecewise mass–luminosity relations.
     pub fn luminosity(&self) -> f64 {
         let m = self.mass;
@@ -34,32 +77,16 @@ impl Star {
         SOLAR_TEMPERATURE * (relative_luminosity / relative_radius.powi(2)).powf(0.25)
     }
 
-    /// Fraction of the star's light in the photosynthetically usable band
-    /// (400–700 nm), from the Planck spectrum. Phase 2 uses this for
-    /// photosynthesis; red dwarfs give much less usable light per watt.
+    /// Fraction of the star's light in the band Earth's plants use
+    /// (400–700 nm), from the Planck spectrum. Red dwarfs give much less of
+    /// it per watt; life there can evolve pigments that reach further red.
     pub fn par_fraction(&self) -> f64 {
-        planck_band_fraction(self.temperature(), 400e-9, 700e-9)
+        crate::stars::planck_band_fraction(self.temperature(), 400e-9, 700e-9)
     }
 
     pub fn gm(&self) -> f64 {
         G * self.mass * SOLAR_MASS
     }
-}
-
-/// Fraction of blackbody power between two wavelengths (m).
-fn planck_band_fraction(temperature: f64, lo: f64, hi: f64) -> f64 {
-    // Integrate B_λ numerically and normalise by σT⁴/π.
-    const H: f64 = 6.626_070_15e-34;
-    const C: f64 = 2.997_924_58e8;
-    const K: f64 = 1.380_649e-23;
-    let steps = 200;
-    let dl = (hi - lo) / steps as f64;
-    let mut sum = 0.0;
-    for i in 0..steps {
-        let l = lo + (i as f64 + 0.5) * dl;
-        sum += 2.0 * H * C * C / l.powi(5) / ((H * C / (l * K * temperature)).exp() - 1.0) * dl;
-    }
-    sum * std::f64::consts::PI / (dirtbox_core::consts::STEFAN_BOLTZMANN * temperature.powi(4))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,7 +190,11 @@ pub struct TerrainParams {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanetParams {
+    /// The star the planet orbits (for a close pair, the brighter of the two).
     pub star: Star,
+    /// A second star: a close partner the planet circles along with the
+    /// primary, or a distant companion that lights the planet's sky.
+    pub companion: Option<Companion>,
     pub orbit: Orbit,
     pub rotation: Rotation,
     pub body: Body,
@@ -182,6 +213,13 @@ impl PlanetParams {
             self.star.luminosity_factor > 0.0,
             "luminosity factor must be > 0",
         )?;
+        check(
+            (0.0..=1.0).contains(&self.star.activity),
+            "stellar activity must be 0–1",
+        )?;
+        if let Some(c) = &self.companion {
+            c.validate(self)?;
+        }
         check(
             self.orbit.semi_major_axis > 0.005,
             "orbit must be wider than 0.005 AU",
@@ -224,10 +262,19 @@ impl PlanetParams {
         Ok(())
     }
 
+    /// Gravitational parameter of what the planet orbits: the primary, or
+    /// both stars of a close pair, m³ s⁻².
+    pub fn central_gm(&self) -> f64 {
+        match &self.companion {
+            Some(c) if c.arrangement == Arrangement::Close => self.star.gm() + c.star.gm(),
+            _ => self.star.gm(),
+        }
+    }
+
     /// Orbital period (sidereal year), s.
     pub fn year_seconds(&self) -> f64 {
         let a = self.orbit.semi_major_axis * AU;
-        std::f64::consts::TAU * (a.powi(3) / self.star.gm()).sqrt()
+        std::f64::consts::TAU * (a.powi(3) / self.central_gm()).sqrt()
     }
 
     /// Sidereal rotation period, s.
@@ -250,10 +297,16 @@ impl PlanetParams {
         (synodic_rate.abs() > 1e-12).then(|| std::f64::consts::TAU / synodic_rate.abs())
     }
 
-    /// Mean stellar flux at the planet's orbit, W m⁻².
+    /// Mean stellar flux at the planet's orbit from every star, W m⁻².
     pub fn mean_flux(&self) -> f64 {
         let a = self.orbit.semi_major_axis * AU;
-        self.star.luminosity() / (4.0 * std::f64::consts::PI * a * a)
+        let at = |l: f64, d: f64| l / (4.0 * std::f64::consts::PI * d * d);
+        at(self.star.luminosity(), a)
+            + match &self.companion {
+                Some(c) if c.arrangement == Arrangement::Close => at(c.star.luminosity(), a),
+                Some(c) => at(c.star.luminosity(), c.separation * AU),
+                None => 0.0,
+            }
     }
 
     pub fn calendar(&self) -> dirtbox_core::Calendar {
@@ -301,13 +354,10 @@ mod tests {
 
     #[test]
     fn red_dwarf_gives_less_usable_light() {
-        let sun = Star {
-            mass: 1.0,
-            luminosity_factor: 1.0,
-        };
+        let sun = Star::sun();
         let red = Star {
             mass: 0.3,
-            luminosity_factor: 1.0,
+            ..Star::sun()
         };
         assert!(red.temperature() < 4000.0);
         assert!(red.par_fraction() < sun.par_fraction() * 0.7);

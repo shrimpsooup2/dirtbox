@@ -4,28 +4,162 @@
 use eframe::egui::{self, RichText};
 
 use dirtbox_core::consts::{EARTH_GRAVITY, SOLAR_LUMINOSITY};
-use dirtbox_planet::PlanetParams;
+use dirtbox_planet::stars::{ANOXYGENIC_RED_LIMIT_NM, OXYGENIC_RED_LIMIT_NM};
+use dirtbox_planet::{Arrangement, Companion, PlanetParams, Star};
+
+/// Star types offered as one-click starting points: (label, mass M☉, activity).
+const STAR_TYPES: [(&str, f64, f64); 5] = [
+    ("M", 0.3, 0.6),
+    ("K", 0.7, 0.3),
+    ("G", 1.0, 0.1),
+    ("F", 1.3, 0.08),
+    ("A", 2.0, 0.05),
+];
+
+/// One star's controls. Returns true if anything changed.
+fn star_controls(ui: &mut egui::Ui, star: &mut Star) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("type").weak());
+        for (label, mass, activity) in STAR_TYPES {
+            let current = star.spectral_class().to_string() == label;
+            if ui
+                .selectable_label(current, label)
+                .on_hover_text(match label {
+                    "M" => "Red dwarf: small, dim, long-lived and often flaring.",
+                    "K" => "Orange dwarf: a little smaller and cooler than the Sun.",
+                    "G" => "Yellow dwarf, like the Sun.",
+                    "F" => "Yellow-white: hotter and brighter, with harsher ultraviolet.",
+                    _ => "White: hot, bright, blue-tinted and short-lived.",
+                })
+                .clicked()
+            {
+                star.mass = mass;
+                star.activity = activity;
+                changed = true;
+            }
+        }
+    });
+    changed |= ui
+        .add(slider(&mut star.mass, 0.08..=3.0, "mass", " M☉").logarithmic(true))
+        .on_hover_text("Bigger stars are hotter, brighter and bluer.")
+        .changed();
+    changed |= ui
+        .add(slider(&mut star.luminosity_factor, 0.5..=1.5, "brightness", "×"))
+        .on_hover_text("Multiplies the star's normal brightness: dim it for an ice age, brighten it for a heat wave.")
+        .changed();
+    changed |= ui
+        .add(slider(&mut star.activity, 0.0..=1.0, "flares", ""))
+        .on_hover_text("Magnetic activity: flares and a hot chromosphere add ultraviolet. The Sun is ~0.1; young red dwarfs flare far more.")
+        .changed();
+    ui.horizontal(|ui| {
+        let [r, g, b] = star.colour();
+        let (swatch, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+        let srgb = |c: f64| (c.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+        ui.painter().circle_filled(
+            swatch.center(),
+            6.0,
+            egui::Color32::from_rgb(srgb(r), srgb(g), srgb(b)),
+        );
+        note(
+            ui,
+            format!(
+                "{}-type · {:.0} K · {:.3} L☉ · {:.2} R☉",
+                star.spectral_class(),
+                star.temperature(),
+                star.luminosity() / SOLAR_LUMINOSITY,
+                star.radius() / dirtbox_planet::params::SOLAR_RADIUS
+            ),
+        );
+    });
+    changed
+}
 
 /// Draws the editor. Returns true if any parameter changed.
 pub fn planet_editor(ui: &mut egui::Ui, p: &mut PlanetParams, earth_flux: f64) -> bool {
     let mut changed = false;
 
     heading(ui, "Star");
-    changed |= ui
-        .add(slider(&mut p.star.mass, 0.1..=3.0, "mass", " M☉").logarithmic(true))
-        .on_hover_text("Bigger stars are hotter, brighter and bluer.")
-        .changed();
-    changed |= ui
-        .add(slider(&mut p.star.luminosity_factor, 0.5..=1.5, "brightness", "×"))
-        .on_hover_text("Multiplies the star's normal brightness: dim it for an ice age, brighten it for a heat wave.")
-        .changed();
+    changed |= star_controls(ui, &mut p.star);
+
+    heading(ui, "Second star");
+    let mut has_companion = p.companion.is_some();
+    if ui
+        .checkbox(&mut has_companion, "Add a second star")
+        .on_hover_text("A close partner the planet circles along with its star, or a distant companion that brightens the sky.")
+        .changed()
+    {
+        p.companion = has_companion.then(|| Companion {
+            star: Star {
+                mass: 0.6,
+                ..Star::sun()
+            },
+            arrangement: Arrangement::Distant,
+            separation: 30.0,
+            eccentricity: 0.3,
+            phase: 0.0,
+        });
+        changed = true;
+    }
+    if let Some(c) = &mut p.companion {
+        ui.horizontal(|ui| {
+            let before = c.arrangement;
+            ui.radio_value(&mut c.arrangement, Arrangement::Close, "close pair")
+                .on_hover_text("The two stars circle each other in days or weeks; the planet circles both.");
+            ui.radio_value(&mut c.arrangement, Arrangement::Distant, "distant companion")
+                .on_hover_text("The planet circles its own star; the companion is far out, on an orbit of decades or more.");
+            if c.arrangement != before {
+                c.separation = if c.arrangement == Arrangement::Close { 0.08 } else { 30.0 };
+                changed = true;
+            }
+        });
+        changed |= star_controls(ui, &mut c.star);
+        let range = if c.arrangement == Arrangement::Close {
+            0.01..=1.0
+        } else {
+            3.0..=1000.0
+        };
+        changed |= ui
+            .add(slider(&mut c.separation, range, "apart", " AU").logarithmic(true))
+            .on_hover_text("Average distance between the two stars.")
+            .changed();
+        changed |= ui
+            .add(slider(&mut c.eccentricity, 0.0..=0.85, "eccentricity", ""))
+            .on_hover_text("How elliptical the stars' orbit about each other is.")
+            .changed();
+        let period = c.period(&p.star) / 86_400.0;
+        let limit = c.stability_limit(&p.star);
+        note(
+            ui,
+            match c.arrangement {
+                Arrangement::Close => format!(
+                    "They circle each other every {} · stable planets orbit beyond {limit:.2} AU",
+                    if period < 365.0 {
+                        format!("{period:.1} days")
+                    } else {
+                        format!("{:.1} years", period / 365.25)
+                    }
+                ),
+                Arrangement::Distant => format!(
+                    "They circle each other every {:.0} years · stable planets orbit within {limit:.2} AU",
+                    period / 365.25
+                ),
+            },
+        );
+    }
+    // What the planet's life will make of the light.
+    let spectrum = p.spectrum(0.0);
     note(
         ui,
         format!(
-            "{:.0} K surface · {:.3} L☉ · {:.0}% usable light",
-            p.star.temperature(),
-            p.star.luminosity() / SOLAR_LUMINOSITY,
-            p.star.par_fraction() * 100.0
+            "Light for Earth-like plants: {:.0}% of the total · best leaf pigment ≈ {:.0} nm (Earth's: 550) · infrared-using bacteria could use {:.0}% · harsh UV {:.1}× Earth's",
+            spectrum.usable(550.0, OXYGENIC_RED_LIMIT_NM) * 100.0,
+            spectrum.best_pigment(OXYGENIC_RED_LIMIT_NM),
+            spectrum.usable(
+                spectrum.best_pigment(ANOXYGENIC_RED_LIMIT_NM),
+                ANOXYGENIC_RED_LIMIT_NM
+            ) * 100.0,
+            spectrum.uv_relative
         ),
     );
 

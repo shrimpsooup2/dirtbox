@@ -48,6 +48,12 @@ zones, grass the margins, and deserts and ice stay bare; forests darken the land
 down CO₂. From short herbs, tall plants evolve where canopies are dense. Land plants need an
 ozone layer first.
 
+Stars are adjustable: type (M to A), mass, brightness and flares, plus an optional second
+star, either a close pair the planet circles (two suns that can eclipse) or a distant
+companion that lights the night. Light is tracked as a spectrum: microbes and plants carry
+pigment genes that evolve to their star's colour, so red-dwarf worlds grow differently
+coloured plants and favour infrared-using bacteria; hot or flaring stars need more ozone.
+
 Next: Phase 4 (motile bodies and metabolism).
 
 ## Build and run
@@ -81,7 +87,10 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
   A **Plants** section shows plant carbon, cover, forests, growth forms and the most common
   lineages, a plant time-lapse slider, and a god tool to plant moss, grass or trees on all
   land. Selecting a cell lists its plant cohorts.
-- **Planet** tab: edit the star, orbit, tilt, rotation, size and atmosphere live.
+- **Planet** tab: edit the star (type, mass, brightness, flares), add a second star (close
+  pair or distant companion), and edit the orbit, tilt, rotation, size and atmosphere live.
+  The globe is lit by each star in its own colour. Presets include *Twin suns* and *Second
+  sun far away*.
 - **Terraform** tab: turn the brush on, then left-drag to raise, lower, smooth or
   flatten (right-drag rotates). The sea-level slider floods or drains the planet.
 - **New world…**: pick a preset, seed and grid size, and whether to start with life.

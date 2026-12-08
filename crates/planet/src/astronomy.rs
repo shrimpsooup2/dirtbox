@@ -24,6 +24,10 @@ pub struct SunState {
     pub declination: f64,
     /// Unit vector toward the star in the planet's rotating frame.
     pub direction: Vec3,
+    /// The star's surface temperature, K (sets the colour of its light).
+    pub temperature: f64,
+    /// Angular radius of the star's disc, radians.
+    pub angular_radius: f64,
 }
 
 /// Solves Kepler's equation E − e·sin E = M for the eccentric anomaly.
@@ -69,6 +73,9 @@ impl PlanetParams {
         }
     }
 
+    /// Where what the planet orbits lies in its sky: the star itself, or the
+    /// centre of a close pair (with both stars' light). See
+    /// [`PlanetParams::suns`] for each star separately.
     pub fn sun_state(&self, planet_seconds: f64) -> SunState {
         let e = self.orbit.eccentricity;
         let n = TAU / self.year_seconds();
@@ -77,6 +84,32 @@ impl PlanetParams {
         let nu = true_from_eccentric(ea, e);
         let distance = self.orbit.semi_major_axis * AU * (1.0 - e * ea.cos());
         let lambda = (nu + self.orbit.perihelion_longitude).rem_euclid(TAU);
+        let luminosity = self.star.luminosity()
+            + match &self.companion {
+                Some(c) if c.arrangement == crate::stars::Arrangement::Close => c.star.luminosity(),
+                _ => 0.0,
+            };
+        self.sun_toward(
+            planet_seconds,
+            lambda,
+            distance,
+            luminosity / (4.0 * PI * distance * distance),
+            self.star.temperature(),
+            self.star.radius() / distance,
+        )
+    }
+
+    /// The sun state for a light source at ecliptic longitude `lambda` (as
+    /// seen from the planet) and `distance`, at a planet time.
+    pub(crate) fn sun_toward(
+        &self,
+        planet_seconds: f64,
+        lambda: f64,
+        distance: f64,
+        flux: f64,
+        temperature: f64,
+        angular_radius: f64,
+    ) -> SunState {
         let eps = self.orbit.obliquity;
 
         // Star direction in the planet's equatorial (non-rotating) frame.
@@ -93,10 +126,12 @@ impl PlanetParams {
 
         SunState {
             distance,
-            flux: self.star.luminosity() / (4.0 * PI * distance * distance),
+            flux,
             solar_longitude: lambda,
             declination: inertial.z.clamp(-1.0, 1.0).asin(),
             direction,
+            temperature,
+            angular_radius,
         }
     }
 }
@@ -211,6 +246,8 @@ mod tests {
             solar_longitude: 0.0,
             declination: d,
             direction: Vec3::from_lat_lon(d, 0.0),
+            temperature: 5772.0,
+            angular_radius: 0.0047,
         };
         let n = 3600;
         let avg: f64 = (0..n)

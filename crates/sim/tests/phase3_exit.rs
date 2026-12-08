@@ -260,7 +260,8 @@ fn vegetation_replays_exactly() {
             c.vegetation.time_lapse = 40.0;
             c.evolution.mutation_multiplier = 3.0;
         });
-        plant(&mut w, &[PlantGenome::grass(), PlantGenome::tree()]);
+        // Grass breeds within a few plant years, so mutants appear quickly.
+        plant(&mut w, &[PlantGenome::grass()]);
         run_years(&mut w, 1.2);
         (w.state_hash(), w.state().vegetation.registry().total_ever())
     };

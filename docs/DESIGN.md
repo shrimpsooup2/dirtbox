@@ -76,12 +76,38 @@ costs for everything it does, and evolves to fit the world you made.
 
 ## 3. The planet (player controlled)
 
-### 3.1 Star
+### 3.1 Star(s)
 | Parameter | Effect |
 |---|---|
-| Mass M★ | Luminosity (L ∝ M★^3.5 on the main sequence), lifetime, orbital period |
-| Effective temperature | Spectrum (blackbody), which sets the photosynthetically usable fraction of light and how much UV reaches the surface |
-| Variability / flares | Random luminosity changes and radiation events |
+| Mass M★ | Luminosity (L ∝ M★^3.5 on the main sequence), radius, temperature, colour, orbital period |
+| Brightness | Multiplier on luminosity (a young faint star, or a player's ice age) |
+| Activity (flares) | Ultraviolet beyond the blackbody: needs more ozone before land life |
+| Second star | A close pair the planet circles (two suns, eclipses) or a distant companion (a bright point that lights the night), with separation and eccentricity |
+
+**As built.** Stars are main-sequence blackbodies (R ∝ M^0.8). Each star is
+placed on its own Kepler orbit: a close pair about its barycentre, which the
+planet orbits with both stars' mass; a distant companion about the primary,
+which the planet orbits. Unstable systems are refused using the Holman &
+Wiegert (1999) limits. Sunlight sums over the stars, each with its own
+direction (and, for a close pair, eclipses of one disc by the other).
+
+The light is followed as a **spectrum** in 50 nm bands from 300 to 1,100 nm
+(plus ultraviolet and infrared totals), passed through Rayleigh scattering
+(which grows with air pressure). It drives:
+- **Photosynthesis.** Microbes and plants carry a *pigment* gene: the centre
+  of two absorption peaks (Earth's chlorophylls: blue and red, so plants look
+  green). Each band's light is shared only among organisms that absorb it, so
+  an infrared-absorbing purple bacterium can live under red-absorbing algae.
+  Oxygenic photosynthesis can't use light beyond ~750 nm (each photon must
+  help split water); anoxygenic reaches ~1,100 nm. Redder photons are more
+  per watt. Under a red dwarf, pigments evolve redder (tested), and leaf
+  colour in the viewer is what the pigment reflects.
+- **Ultraviolet** at the ground: the stars' 200–315 nm light plus activity,
+  relative to Earth's, times the ozone shield. Hot or flaring stars need more
+  oxygen before land life.
+- **Climate.** Snow and ice are dark in the near infrared, so they reflect
+  less of a red star's light; the sky scatters less red light back to space.
+- **Animals (Phase 4+)** will see through eyes tuned to the same bands.
 
 ### 3.2 Orbit and rotation
 | Parameter | Derived / effect |
@@ -855,4 +881,5 @@ negative pools), headless scenario tests, and benchmarks.
 | 11 | Pace of the microbial era | Microbial ecology (growth, death, chemistry) runs in real planet time; microbial *mutation* runs on the geologic clock (1,000× by default). Each planet year stands for ~1,000 years of evolution, so innovations arrive in tens of planet years rather than millions (§6.5) |
 | 12 | Fast forward | Multi-day climate steps were unstable, so at high speed the climate integrates one day in every N (seasons are damped, annual means kept) while life still steps daily. The viewer says so when it is on |
 | 13 | Plant time-lapse | Plants live for decades, so producer demography runs on its own clock: each planet year stands for `time_lapse` plant years (default 20, player-adjustable), driven by the monthly climate of the last planet year. Litter rots on the same clock so the carbon cycle stays balanced |
+| 15 | Star systems and spectra | One primary plus an optional close or distant companion, stability by Holman & Wiegert. Light is a banded spectrum, and life's pigments are genes that evolve to it (§3.1) |
 | 14 | Fix causes, not symptoms | Principle 9. Unrealistic results are traced to the missing mechanism (water cost of carbon, shade-leaf respiration, crown clumping, economic allocation) rather than capped |

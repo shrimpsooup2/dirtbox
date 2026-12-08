@@ -9,6 +9,10 @@
 
 use dirtbox_core::Rng;
 
+use dirtbox_planet::stars::{
+    ANOXYGENIC_RED_LIMIT_NM, BANDS, OXYGENIC_RED_LIMIT_NM, band_centre, pigment_bands,
+};
+
 use crate::genome::{Genome, MODULE_COUNT, Module};
 use crate::registry::{EMPTY, Registry, StrainId};
 
@@ -107,8 +111,11 @@ pub struct CellEnv {
     pub temperature: f64,
     /// 1 in water; soil moisture on land (0 when frozen solid).
     pub wetness: f64,
-    /// Usable light at the surface, W m⁻² (daily mean).
+    /// Starlight reaching the surface, all wavelengths, W m⁻² (daily mean).
     pub light: f64,
+    /// Share of that light (relative to the top of the atmosphere) in each
+    /// band of [`dirtbox_planet::stars`].
+    pub bands: [f64; BANDS],
     /// Hydrothermal vent strength, 0–1.
     pub vent: f64,
     /// Oxygen relative to water saturated with today's air (land: air).
@@ -231,6 +238,8 @@ struct Work {
 /// Advances one cell. `pools` holds the cell's stored pools plus the
 /// working CO₂ share; the caller turns the change in that share into an
 /// atmospheric flux.
+// Bands are indexed across several strains' arrays at once.
+#[allow(clippy::needless_range_loop)]
 pub fn step_cell(
     registry: &Registry,
     env: &CellEnv,
@@ -261,21 +270,50 @@ pub fn step_cell(
         w[s].activity = fit * env.wetness * (1.0 - stress);
     }
 
-    // --- Light: phototrophs shade each other ----------------------------
-    // Mats and colonies hold their place at the top and catch more of it.
-    let photo_weight = |s: usize| {
+    // --- Light, band by band -----------------------------------------------
+    // Phototrophs shade each other only where their pigments overlap, so a
+    // strain absorbing in the infrared can live under one absorbing red.
+    // Mats and colonies hold their place at the top and catch more.
+    const PHOTO: [(Module, f64); 2] = [
+        (Module::AnoxygenicPhotosynthesis, ANOXYGENIC_RED_LIMIT_NM),
+        (Module::OxygenicPhotosynthesis, OXYGENIC_RED_LIMIT_NM),
+    ];
+    let mut weight = [[[0.0f64; BANDS]; 2]; SLOTS];
+    let mut photosynthesisers = false;
+    for &s in &live {
         let g = genome(s);
-        bio[s]
-            * (1.0 + g.colony())
-            * (g.efficiency(Module::AnoxygenicPhotosynthesis)
-                + g.efficiency(Module::OxygenicPhotosynthesis))
-    };
-    let total_photo: f64 = live.iter().map(|&s| photo_weight(s)).sum();
-    let absorbed_light = if total_photo > 0.0 {
-        env.light * env.dt * (1.0 - (-total_photo / SHADING_BIOMASS).exp())
-    } else {
-        0.0
-    };
+        for (k, &(m, limit)) in PHOTO.iter().enumerate() {
+            if g.has(m) {
+                let amount = bio[s] * (1.0 + g.colony()) * g.efficiency(m);
+                let absorption = pigment_bands(g.pigment as f64, limit);
+                for (w, a) in weight[s][k].iter_mut().zip(absorption) {
+                    *w = amount * a;
+                }
+                photosynthesisers = true;
+            }
+        }
+    }
+    // Photon-weighted light caught by each strain's photosynthesis modules, J m⁻².
+    let mut caught = [[0.0f64; 2]; SLOTS];
+    if photosynthesisers {
+        for b in 0..BANDS {
+            let total: f64 = live
+                .iter()
+                .map(|&s| weight[s][0][b] + weight[s][1][b])
+                .sum();
+            if total <= 0.0 {
+                continue;
+            }
+            let absorbed =
+                env.light * env.dt * env.bands[b] * (1.0 - (-total / SHADING_BIOMASS).exp());
+            let photons = band_centre(b) / 550.0;
+            for &s in &live {
+                for k in 0..2 {
+                    caught[s][k] += absorbed * weight[s][k][b] / total * photons;
+                }
+            }
+        }
+    }
 
     // --- Potential reaction extents -------------------------------------
     let sat = |x: f64, k: f64| x.max(0.0) / (x.max(0.0) + k);
@@ -325,9 +363,8 @@ pub fn step_cell(
                 * env.co2_factor
                 / y;
         }
-        if total_photo > 0.0 {
-            let share = absorbed_light / total_photo * b * (1.0 + g.colony()) * a * env.co2_factor;
-            for (m, mu, slot) in [
+        if photosynthesisers {
+            for (k, (m, mu, slot)) in [
                 (
                     Module::AnoxygenicPhotosynthesis,
                     MU_ANOXYGENIC,
@@ -338,9 +375,13 @@ pub fn step_cell(
                     MU_OXYGENIC,
                     &mut w[s].oxygenic,
                 ),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 if g.has(m) {
-                    let light_limited = share * g.efficiency(m) * QUANTUM_YIELD * g.efficiency(m);
+                    let light_limited =
+                        caught[s][k] * QUANTUM_YIELD * g.efficiency(m) * a * env.co2_factor;
                     let capacity = mu * e(m) * speed * env.co2_factor;
                     *slot = light_limited.min(capacity);
                 }
@@ -638,13 +679,15 @@ const _: () = assert!(MODULE_COUNT == 8);
 mod tests {
     use super::*;
     use crate::params::MutationRates;
+    use dirtbox_planet::stars::Spectrum;
 
     fn env(temperature: f64, vent: f64) -> CellEnv {
         CellEnv {
             ocean: true,
             temperature,
             wetness: 1.0,
-            light: 50.0,
+            light: 130.0,
+            bands: Spectrum::sunlight().surface,
             vent,
             oxygen: 0.0,
             co2_factor: 1.0,
@@ -751,6 +794,65 @@ mod tests {
         assert!(o2_bright > o2_dim && o2_dim > 0.0);
         // Every carbon fixed released one O₂ (none consumed here).
         assert!((o2_bright - bright).abs() < 1e-9 * bright);
+    }
+
+    /// Light-limited growth of strain `b` over a few days, alone or beside
+    /// strain `a` (which is given a head start of biomass).
+    fn fixed_by(b: &Genome, beside: Option<&Genome>) -> f64 {
+        let mut reg = Registry::default();
+        let mut ids = vec![EMPTY; SLOTS];
+        let mut bio = vec![0.0; SLOTS];
+        ids[0] = reg.insert(b.clone(), None, 0.0);
+        bio[0] = 0.02;
+        if let Some(a) = beside {
+            ids[1] = reg.insert(a.clone(), None, 0.0);
+            bio[1] = 0.3;
+        }
+        let mut pools = [0.0; 7];
+        pools[NIT] = 10.0;
+        pools[PHOS] = 1.0;
+        pools[RED] = 100.0;
+        pools[CO2] = 100.0;
+        // Dim light, so growth is limited by light rather than enzymes.
+        let mut e = env(290.0, 0.0);
+        e.light = 5.0;
+        e.bands = Spectrum::from_stars([(1361.0, 3200.0, 0.3)], 1.0).surface;
+        let mut rng = Rng::from_seed(6);
+        let before = bio[0];
+        step_cell(
+            &reg,
+            &e,
+            &mut ids,
+            &mut bio,
+            &mut pools,
+            &MutationRates::default(),
+            &mut rng,
+        );
+        bio[0] - before
+    }
+
+    #[test]
+    fn pigments_share_light_only_where_they_overlap() {
+        let phototroph = |m: Module, pigment: f32| {
+            let mut g = Genome::base_bacterium();
+            g.modules = [0.0; MODULE_COUNT];
+            g.modules[m.index()] = 0.8;
+            g.temp_optimum = 290.0;
+            g.oxygen_tolerance = 1.0;
+            g.pigment = pigment;
+            g
+        };
+        // Under a red dwarf, an infrared-absorbing purple bacterium...
+        let purple = phototroph(Module::AnoxygenicPhotosynthesis, 900.0);
+        let alone = fixed_by(&purple, None);
+        // ...barely notices a dense layer of red-light algae above it...
+        let algae = phototroph(Module::OxygenicPhotosynthesis, 600.0);
+        let with_algae = fixed_by(&purple, Some(&algae));
+        // ...but suffers under a rival with its own pigment.
+        let rival = phototroph(Module::AnoxygenicPhotosynthesis, 900.0);
+        let with_rival = fixed_by(&purple, Some(&rival));
+        assert!(with_algae > 0.8 * alone, "{with_algae} vs {alone}");
+        assert!(with_rival < 0.5 * alone, "{with_rival} vs {alone}");
     }
 
     #[test]

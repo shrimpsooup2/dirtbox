@@ -5,9 +5,14 @@ pub mod astronomy;
 pub mod noise;
 pub mod params;
 pub mod presets;
+pub mod stars;
 pub mod terrain;
 
 pub use astronomy::{SunState, daily_mean_insolation, instantaneous_insolation};
 pub use params::{Atmosphere, Body, Orbit, PlanetParams, Rotation, Star, TerrainParams};
 pub use presets::Preset;
+pub use stars::{
+    ANOXYGENIC_RED_LIMIT_NM, Arrangement, BANDS, Companion, OXYGENIC_RED_LIMIT_NM, Spectrum,
+    band_absorption, band_centre, band_response, pigment_bands, pigment_colour, pigment_response,
+};
 pub use terrain::{Brush, BrushMode, Terrain};

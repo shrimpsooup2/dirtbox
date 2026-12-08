@@ -27,6 +27,7 @@ use dirtbox_climate::transport::Geometry;
 use dirtbox_core::Rng;
 use dirtbox_core::lineage::{Lineage, LineageId, Lineages};
 use dirtbox_grid::CellId;
+use dirtbox_planet::stars::{BANDS, OXYGENIC_RED_LIMIT_NM, Spectrum, band_centre, pigment_bands};
 
 use crate::plant::{GrowthForm, PlantGenome};
 
@@ -78,6 +79,9 @@ const LEAF_PRIORITY: f64 = 0.7;
 /// Plants start breeding at this share of their full height (trees fruit
 /// well before they stop growing).
 const MATURE_SHARE: f64 = 0.3;
+/// Light absorbed by leaf tissue other than the photosynthetic pigments,
+/// relative to a pigment's typical absorption.
+const LEAF_TISSUE: f64 = 0.15;
 /// Leaf-internal CO₂ as a share of the air's (C3 plants).
 const CI_RATIO: f64 = 0.7;
 /// Plant years a new lineage is protected from merging.
@@ -225,6 +229,9 @@ struct YearContext<'a> {
     mutation: f64,
     seed: u64,
     tick: u64,
+    /// Share of the starlight (top of the atmosphere) reaching the ground in
+    /// each band.
+    bands: [f64; BANDS],
 }
 
 pub struct Vegetation {
@@ -245,6 +252,10 @@ pub struct Vegetation {
     years: u64,
     pending: AtmosphereChange,
     stats: VegetationStats,
+    /// The colour of the light at the ground (updated daily), and the harsh
+    /// ultraviolet the stars send relative to Earth's.
+    bands: [f64; BANDS],
+    uv_relative: f64,
 }
 
 fn temperature_fitness(g: &PlantGenome, t: f64) -> f64 {
@@ -300,6 +311,8 @@ impl Vegetation {
             years: 0,
             pending: AtmosphereChange::default(),
             stats: VegetationStats::default(),
+            bands: Spectrum::sunlight().surface,
+            uv_relative: 1.0,
         }
     }
 
@@ -450,6 +463,9 @@ impl Vegetation {
         let n = self.cells.len();
         assert_eq!(n, env.grid.cell_count(), "vegetation and grid disagree");
         self.observe(env, life, dt);
+        let spectrum = env.planet.spectrum(env.start + dt / 2.0);
+        self.bands = spectrum.surface;
+        self.uv_relative = spectrum.uv_relative;
         self.since_check += geologic_years;
         self.owed += dt / env.planet.year_seconds() * self.params.time_lapse;
         if self.owed >= 1.0 {
@@ -612,11 +628,12 @@ impl Vegetation {
             pressure: atm.pressure(),
             co2_cap: 0.5 * atm.co2 * mpb / planet_area,
             // Without an ozone layer, UV scorches anything on land.
-            uv: uv_exposure(air_oxygen),
+            uv: uv_exposure(air_oxygen) * self.uv_relative,
             gravity: planet.relative_gravity(),
             mutation: self.params.mutation_rate * mutation_multiplier,
             seed: self.seed,
             tick: self.years,
+            bands: self.bands,
         };
         let pools = life.pools_mut();
         let outs: Vec<CellOut> = self
@@ -667,6 +684,7 @@ impl Vegetation {
         // Sowing: seeds that find light and room become seedlings.
         let registry = &self.registry;
         let clim = &self.clim;
+        let bands = self.bands;
         self.cells
             .par_iter_mut()
             .zip(self.litter.par_iter_mut())
@@ -675,8 +693,8 @@ impl Vegetation {
             .enumerate()
             .for_each(|(i, (((cohorts, litter), litter_n), seeds))| {
                 sow(
-                    registry, &clim[i], ocean[i], habitat[i], gravity, cohorts, litter, litter_n,
-                    seeds,
+                    registry, &bands, &clim[i], ocean[i], habitat[i], gravity, cohorts, litter,
+                    litter_n, seeds,
                 );
             });
         for c in 0..self.cells.len() {
@@ -940,26 +958,54 @@ fn grow_cell(
     let mut leaf_cost = vec![0.0; k];
     let mut month_gpp = vec![0.0; k];
     let mut month_gain = vec![0.0; k];
+    // Leaf optics, band by band: pigments absorb in their two peaks; leaf
+    // tissue absorbs a little of everything. Only pigment absorption drives
+    // photosynthesis, and a watt of redder light carries more photons.
+    let optics: Vec<([f64; BANDS], [f64; BANDS])> = cohorts
+        .iter()
+        .map(|c| {
+            let pigment = ctx.registry.genome(c.lineage).pigment as f64;
+            let absorption = pigment_bands(pigment, OXYGENIC_RED_LIMIT_NM);
+            let (mut k, mut useful) = ([0.0; BANDS], [0.0; BANDS]);
+            for b in 0..BANDS {
+                let a = absorption[b].min(1.5);
+                k[b] = EXTINCTION * (LEAF_TISSUE + a) / (LEAF_TISSUE + 1.0);
+                useful[b] = a / (LEAF_TISSUE + a) * band_centre(b) / 550.0;
+            }
+            (k, useful)
+        })
+        .collect();
+    let bands = &ctx.bands;
+    let band_total: f64 = bands.iter().sum::<f64>().max(1e-12);
     for m in 0..12 {
         let mo = &months[m];
         let light = if ocean { 0.5 * mo.light } else { mo.light };
-        let mut transmitted = 1.0;
+        let mut transmitted = [1.0f64; BANDS];
         for (ci, c) in cohorts.iter().enumerate() {
             let g = ctx.registry.genome(c.lineage);
             let on = leaf_on[ci][m];
             let lai_in_crown = c.leaf * SLA / habitat * on / crown_cover[ci];
-            let intercepted = crown_cover[ci] * (1.0 - (-EXTINCTION * lai_in_crown).exp());
-            // Light on this cohort's leaves while the sun is up (about twice
-            // the 24-hour mean): on average through the crown, and at its base.
-            let kl = EXTINCTION * lai_in_crown;
-            let within = if kl > 1e-6 {
-                (1.0 - (-kl).exp()) / kl
-            } else {
-                1.0
-            };
-            let daylight = 2.0 * light * transmitted;
-            let on_leaves = daylight * within;
-            let at_base = daylight * (-kl).exp();
+            let (k, useful) = &optics[ci];
+            // Usable light caught, and usable light on the leaves while the
+            // sun is up (about twice the 24-hour mean): on average through the
+            // crown, and at its base.
+            let (mut caught, mut on_leaves, mut at_base, mut base_gain) = (0.0, 0.0, 0.0, 0.0);
+            let mut intercepted = [0.0; BANDS];
+            for b in 0..BANDS {
+                let incoming = light * bands[b] * transmitted[b];
+                if incoming <= 0.0 {
+                    continue;
+                }
+                let kl = k[b] * lai_in_crown;
+                let through = (-kl).exp();
+                let within = if kl > 1e-6 { (1.0 - through) / kl } else { 1.0 };
+                intercepted[b] = crown_cover[ci] * (1.0 - through);
+                caught += incoming * intercepted[b] * useful[b];
+                let usable = incoming * useful[b] * k[b] / EXTINCTION;
+                on_leaves += 2.0 * usable * within;
+                at_base += 2.0 * usable * through;
+                base_gain += incoming * k[b] * through * useful[b];
+            }
             // Sunlit leaves saturate; shaded ones don't.
             let saturation = 1.0 / (1.0 + on_leaves / LIGHT_SATURATION);
             let base_saturation = 1.0 / (1.0 + at_base / LIGHT_SATURATION);
@@ -975,7 +1021,7 @@ fn grow_cell(
             } else {
                 g.land as f64
             };
-            // Carbon per joule of light reaching this layer (before saturation).
+            // Carbon per joule of usable light (before saturation).
             let efficiency = month_seconds
                 * LIGHT_USE
                 * f_t
@@ -983,17 +1029,12 @@ fn grow_cell(
                 * ctx.co2_factor
                 * habitat_fit
                 * (1.0 - 0.3 * g.drought_tolerance as f64);
-            month_gpp[ci] = light * transmitted * intercepted * efficiency * saturation * habitat;
+            month_gpp[ci] = caught * efficiency * saturation * habitat;
             // What one more mol of leaf carbon would earn at the crown's base.
-            month_gain[ci] = light
-                * transmitted
-                * EXTINCTION
-                * (-kl).exp()
-                * SLA
-                * on
-                * efficiency
-                * base_saturation;
-            transmitted *= 1.0 - intercepted;
+            month_gain[ci] = base_gain * SLA * on * efficiency * base_saturation;
+            for b in 0..BANDS {
+                transmitted[b] *= 1.0 - intercepted[b];
+            }
             // Respiration acclimates: it is set relative to the temperature the
             // plant is adapted to, and leaves build (and so respire for) only
             // as much photosynthetic machinery as their light can use.
@@ -1006,6 +1047,8 @@ fn grow_cell(
                 / 12.0;
             leaf_cost[ci] += LEAF_UPKEEP * capacity(at_base) * on.max(0.1) * q10 / 12.0;
         }
+        let transmitted: f64 =
+            (0..BANDS).map(|b| bands[b] * transmitted[b]).sum::<f64>() / band_total;
         // Pores that let CO₂ in let water out. On land, the canopy can fix
         // only as much carbon as the water it transpires allows, at an
         // efficiency set by the air's dryness and its CO₂.
@@ -1297,6 +1340,7 @@ fn grow_cell(
 #[allow(clippy::too_many_arguments)]
 fn sow(
     registry: &Lineages<PlantGenome>,
+    bands: &[f64; BANDS],
     months: &[Month; 12],
     ocean: bool,
     habitat: f64,
@@ -1309,15 +1353,21 @@ fn sow(
     if seeds.is_empty() {
         return;
     }
-    // Light reaching the ground through every layer of crowns.
-    let ground_light: f64 = cohorts
-        .iter()
-        .map(|c| {
-            let cover = (c.density * crown_area(c.height) / habitat.max(1e-9)).clamp(1e-9, 1.0);
-            let lai_in_crown = c.leaf * SLA / habitat.max(1e-9) / cover;
-            1.0 - cover * (1.0 - (-EXTINCTION * lai_in_crown).exp())
-        })
-        .product();
+    // Light reaching the ground through every layer of crowns, band by band.
+    let mut ground = [1.0f64; BANDS];
+    for c in cohorts.iter() {
+        let absorption = pigment_bands(
+            registry.genome(c.lineage).pigment as f64,
+            OXYGENIC_RED_LIMIT_NM,
+        );
+        let cover = (c.density * crown_area(c.height) / habitat.max(1e-9)).clamp(1e-9, 1.0);
+        let lai_in_crown = c.leaf * SLA / habitat.max(1e-9) / cover;
+        for (b, t) in ground.iter_mut().enumerate() {
+            let a = absorption[b].min(1.5);
+            let k = EXTINCTION * (LEAF_TISSUE + a) / (LEAF_TISSUE + 1.0);
+            *t *= 1.0 - cover * (1.0 - (-k * lai_in_crown).exp());
+        }
+    }
     let coef = wood_coefficient(gravity, ocean);
     for (id, count, carbon) in seeds {
         if count <= 0.0 || carbon <= 0.0 {
@@ -1343,6 +1393,13 @@ fn sow(
             (g.land as f64).powi(2)
         };
         let shade = g.seed_mass as f64 / (g.seed_mass as f64 + 1e-3);
+        // Share of the light this seedling could use that gets through.
+        let absorption = pigment_bands(g.pigment as f64, OXYGENIC_RED_LIMIT_NM);
+        let response: Vec<f64> = (0..BANDS)
+            .map(|b| bands[b] * absorption[b] * band_centre(b) / 550.0)
+            .collect();
+        let ground_light = (0..BANDS).map(|b| response[b] * ground[b]).sum::<f64>()
+            / response.iter().sum::<f64>().max(1e-12);
         let p = if habitat > 0.0 {
             0.05 * fit * habitat_fit * (ground_light + (1.0 - ground_light) * shade)
         } else {
@@ -1468,6 +1525,7 @@ mod tests {
                     mutation: 0.0,
                     seed: 1,
                     tick: y,
+                    bands: Spectrum::sunlight().surface,
                 };
                 let out = grow_cell(
                     &ctx,
@@ -1481,6 +1539,7 @@ mod tests {
                 let seeds: Vec<_> = out.seeds_local.into_iter().chain(out.seeds_out).collect();
                 sow(
                     &self.registry,
+                    &Spectrum::sunlight().surface,
                     &self.clim[0],
                     false,
                     1.0,

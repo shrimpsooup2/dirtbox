@@ -1258,12 +1258,49 @@ impl DirtboxApp {
         }
 
         let state = l.world.state();
-        let sun = state.planet().sun_state(state.planet_seconds()).direction;
+        let suns = state.planet().suns(state.planet_seconds());
+        let sun = suns[0].direction;
+        // Each star's light, tinted by its colour in the satellite view (the
+        // Sun's light counts as white); data overlays stay untinted.
+        let tint = |t: f64, strength: f64| -> V3 {
+            let rgb = if self.overlay == Overlay::Satellite {
+                let star = dirtbox_planet::stars::blackbody_rgb(t);
+                let sun = dirtbox_planet::stars::blackbody_rgb(5772.0);
+                let rgb = [star[0] / sun[0], star[1] / sun[1], star[2] / sun[2]];
+                let max = rgb.iter().copied().fold(1e-9, f64::max);
+                rgb.map(|c| c / max)
+            } else {
+                [1.0; 3]
+            };
+            (
+                (rgb[0] * strength) as f32,
+                (rgb[1] * strength) as f32,
+                (rgb[2] * strength) as f32,
+            )
+        };
+        let (sun2, sun2_colour) = match suns.get(1) {
+            // A faint star is shown by how bright it looks, not its watts.
+            Some(s2) => (
+                (
+                    s2.direction.x as f32,
+                    s2.direction.y as f32,
+                    s2.direction.z as f32,
+                ),
+                tint(
+                    s2.temperature,
+                    (s2.flux / suns[0].flux.max(1e-9)).powf(0.4).min(1.0),
+                ),
+            ),
+            None => ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0)),
+        };
         let view_proj = self.camera.view_proj(aspect);
         let uniforms = FrameUniforms {
             view_proj,
             eye: self.camera.eye(),
             sun: (sun.x as f32, sun.y as f32, sun.z as f32),
+            sun_colour: tint(suns[0].temperature, 1.0),
+            sun2,
+            sun2_colour,
             sunlit: self.sunlit,
             // Data overlays stay readable on the night side; the satellite
             // view shows a real night.
@@ -1882,8 +1919,9 @@ fn strain_details(g: &dirtbox_chemistry::Genome, parent: Option<u64>, born_year:
         .map(|&m| format!("{} {:.0}%", m.label(), g.efficiency(m) * 100.0))
         .collect();
     format!(
-        "{}\nBest at {:.0} °C (±{:.0}) · O₂ tolerance {:.0}%\nSize {:.1} µm · motility {:.0}% · spores {:.0}% · sticky {:.0}% · toxins {:.0}% · specialised cells {:.0}%{}\nArose in year {:.1}{}",
+        "{}\nPigment centred at {:.0} nm · best at {:.0} °C (±{:.0}) · O₂ tolerance {:.0}%\nSize {:.1} µm · motility {:.0}% · spores {:.0}% · sticky {:.0}% · toxins {:.0}% · specialised cells {:.0}%{}\nArose in year {:.1}{}",
         modules.join(", "),
+        g.pigment,
         g.temp_optimum - 273.15,
         g.temp_tolerance,
         g.oxygen_tolerance * 100.0,
@@ -1970,9 +2008,10 @@ const SEED_PLANTS: [SeedPlant; 3] = [
 fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String {
     let (l, r, w) = g.allocation();
     format!(
-        "{} · grows to {} m\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nArose in year {:.1}{}",
+        "{} · grows to {} m · leaf pigment centred at {:.0} nm\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nArose in year {:.1}{}",
         g.form().label(),
         overlay::significant(g.max_height),
+        g.pigment,
         l * 100.0,
         r * 100.0,
         w * 100.0,
