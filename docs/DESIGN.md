@@ -189,7 +189,8 @@ spawned stochastically where heat and moisture allow.
 - Water can be **blocked by placed material** (§9), so dams can work.
 
 ### 4.5 Geology and soil
-- A heightmap plus slow erosion and deposition, with optional plate tectonics.
+- Today: a noise heightmap with vents, plus the player's terraforming. The full
+  plan for moving plates, rock, erosion and soil is §4.9.
 - Soil per cell: depth, texture, mineral N/P, organic matter, hardness (how
   costly it is to dig).
 - The carbon–silicate cycle (outgassing against weathering) acts as a long-term
@@ -238,6 +239,94 @@ cannot burn.
   - Air temperature shifts by the lapse rate with height (new mountains are
     cold, without inventing heat).
   - Rivers re-route, and climate zones re-diagnose at once.
+
+### 4.9 Geology and plate tectonics (plan)
+
+The planet's surface should have a history: continents that drift, collide
+and split; mountains that rise where plates meet and wear down over time;
+ocean floor that is young at the ridges and old at the trenches; volcanoes,
+island chains and earthquakes where the physics puts them. Geology then
+drives everything above it: the carbon thermostat, nutrients, vents, sea
+level, climate (through where the continents sit) and evolution (through
+which populations are joined or split).
+
+**State per cell (the lithosphere)**
+- Plate id; crust type (oceanic or continental); crust thickness and density;
+  age of oceanic crust; heat flow.
+- Rock column: fractions of basalt, granite, sediment, carbonate and
+  evaporite, which set weathering, soil and nutrient (P) supply.
+- Elevation comes from **isostasy** (thick or light crust floats higher; cooling
+  ocean crust sinks with age, depth ∝ √age), not from noise, plus dynamic
+  topography over hot mantle.
+
+**Plates and their motion**
+- Each plate is a rigid cap rotating about an Euler pole. Speeds of 1–10 cm a
+  year *emerge* from a force balance: slab pull (old, dense ocean crust
+  sinking at trenches), ridge push and basal drag. Nothing scripts where
+  continents go.
+- Crust moves with its plate (semi-Lagrangian advection on the geodesic grid).
+  Boundaries are classified by relative motion:
+  - **Divergent:** new oceanic crust at mid-ocean ridges, with hydrothermal
+    vents along them; continental rifts that open into new oceans.
+  - **Convergent:** ocean under continent or ocean (trench, volcanic arc,
+    uplift); continent against continent (crust thickens into high mountains
+    and plateaus).
+  - **Transform:** plates slide past; earthquakes, nothing made or destroyed.
+- Plates break up and new boundaries nucleate where stress and heat build
+  (supercontinents insulate the mantle, warm and rift), so a **supercontinent
+  cycle** can emerge.
+- **Tectonic regime from the planet:** mantle heat from size, age and
+  radiogenic content sets the vigour. Small or old worlds fall into a
+  *stagnant lid* (one plate, volcanism only, like Mars); water weakens the
+  lithosphere and favours plates. The current "tectonic activity" knob
+  becomes derived, with an override.
+
+**Volcanism and hazards**
+- Arc volcanoes at subduction zones; **hotspots** (fixed mantle plumes) that
+  build age-ordered island chains as plates pass over; rare **large igneous
+  provinces** (huge outgassing, climate shocks, mass extinctions: Phase 8
+  disasters).
+- Earthquakes and tsunamis at boundaries, sized by accumulated strain.
+
+**Surface processes**
+- **Erosion** by rivers (stream-power law, E = K·A^m·S^n along the drainage
+  network), hillslope creep, glaciers and coasts; **sediment** carried down
+  and deposited in basins, deltas and continental shelves; isostatic
+  rebound as mountains lose weight.
+- **Soil** forms from parent rock, climate, time and life (roots and microbes
+  speed weathering); it sets texture, water capacity and nutrients for
+  plants.
+- **Weathering becomes spatial:** CO₂ drawdown and P release per cell from
+  rock type, runoff, temperature and plants; **outgassing** is placed at
+  ridges, arcs and hotspots. The global carbon–silicate thermostat then
+  emerges from geography (uplift of a great mountain range cools the planet).
+- **Sea level** from ocean volume minus ridge volume (fast spreading floods
+  the continents) and ice volume.
+
+**Time and generation**
+- Plate speeds are real (cm a year) on the geologic clock. At default
+  acceleration that is slow to watch, so tectonics is meant for a **deep-time
+  mode** (much higher geologic acceleration, annual-mean climate, life in its
+  fast representations) and for **world generation**: a few hundred million
+  years of tectonics (with simple erosion, no climate) replace the noise
+  terrain with realistic continents, mountain belts, ocean basins with an
+  age–depth profile, ridges lined with vents and island arcs.
+- Terraforming brushes stay as instant edits; tectonics and erosion slowly
+  rework them.
+
+**Coupling:** terrain → climate (already), ridges → vents → microbes,
+weathering → P and CO₂, sea level → coastlines and shelves (where seaweeds
+live), continents joining and splitting → dispersal, invasions and
+speciation by separation (Phase 6).
+
+**Player tools:** set mantle vigour, nudge or split plates, place a hotspot,
+trigger a supervolcano or flood basalt.
+
+**Exit checks:** ocean-floor age rises away from ridges and depth follows
+√age; mountains form at convergent margins and erode after collision ends; a
+hotspot leaves an age-ordered island chain; continents can assemble and rift;
+uplift of a range raises weathering and draws down CO₂; small or dry worlds
+fall into a stagnant lid; carbon and water stay conserved.
 
 ---
 
@@ -672,12 +761,69 @@ ice ages and heat waves, plagues, solar flares, wildfires.
 Pause, step, a speed slider, "run until milestone" (§6.4), fast-forward.
 
 ### 11.5 Observation (3D globe)
-- A **3D globe** with smooth zoom from orbit down to the living surface.
+- A **3D globe** with smooth zoom from orbit down to the living surface (plan:
+  §11.6).
 - Overlays: climate, biomes, nutrients, strains, species ranges.
 - An organism inspector showing body, genome, live brain activity, and an energy
   Sankey diagram.
 - Species and strain panels, global charts, a phylogenetic tree, and an event log
   ("first oxygenic photosynthesis", "first burrow", and so on).
+
+### 11.6 Zooming in: from orbit to the ground (plan)
+
+Today the closest view is the cell grid (cells ~240 km across). The goal is
+one continuous zoom from orbit to standing among the plants and creatures.
+
+**The rule: simulate at the cell, generate below it, never contradict.**
+Below cell scale, detail is *generated* deterministically from the world
+seed, the cell and the tile, and constrained by the simulated state, so it
+shows what the simulation says and nothing it doesn't. A forest cell with LAI
+4 and trees 20 m tall is drawn with that many trees per hectare (from cohort
+density), that tall (cohort heights), with crowns from the allometry and
+leaves in their pigment's colour, bare in winter if deciduous. Generated
+detail may decorate (a rock, a bend in a stream) but never decides anything:
+whatever could change an outcome must be simulated. Where the simulation does
+resolve finer detail (creatures, Phase 4+; the material layer of burrows,
+nests and dams, Phase 7), that simulated state is drawn instead.
+
+**Levels of detail**
+
+| Level | Scale | What you see | Source |
+|---|---|---|---|
+| Orbit | whole planet | The globe and overlays (today) | Cells |
+| Region | ~1,000–50 km | Terrain refined below cells (mean height per cell kept), rivers along the drainage network, coastlines, snow, cloud layer, biome textures | Cells + generated relief |
+| Landscape | ~50 km–500 m | Height tiles at 10–30 m, vegetation as instanced impostors (counts, heights, colours from cohorts), lakes and rivers, two suns lighting in their colours | Cells + cohorts + generated |
+| Ground | ~500 m–1 m | Individual plants as procedural models grown from their genome (height, wood and leaf shares, deciduousness, pigment); microbial mats and crusts as textures; creatures as their actual simulated bodies | Cohorts + organisms (simulated) |
+
+**Creatures and the living surface.** Organisms live on the scaled-down living
+surface (§12.4). The close view maps each creature's position into the
+generated landscape of the cell it is in, at its true size; following a
+creature moves the camera with it. Where a material layer exists (Phase 7),
+it is the authoritative ground there.
+
+**How it is built**
+- Tiles in a quadtree on each face of the geodesic grid, streamed and cached;
+  generation is a pure function of (seed, tile, the state it depends on), so
+  it is reproducible and regenerates smoothly when the state changes (forest
+  grows, snow falls).
+- Relief below cell scale: fractal noise shaped by the cell's slope and, once
+  §4.9 exists, by its geology (folded ranges, volcanic cones, river valleys
+  carved along the drainage).
+- Vegetation: GPU instancing with impostors at distance and meshes up close,
+  a budget of ~200k instances; cohort data per tile decides species mix,
+  counts and sizes.
+- Camera: the orbit camera hands over to a terrain-following camera below a
+  few hundred kilometres, then to walk and fly modes; time keeps running.
+- Stays on OpenGL 3.3 (instancing and texture arrays suffice); moving to wgpu
+  is reconsidered if compute shaders become necessary (Phase 10).
+
+**Milestones** (a track alongside the phases): Z1 region detail; Z2 landscape
+with instanced vegetation; Z3 the ground with individual plants and
+creatures (with Phases 4–5); Z4 the material layer (with Phase 7).
+
+**Exit checks:** zooming never shows something the cell state contradicts
+(tree counts, heights and colours match cohorts; bare cells stay bare); the
+same place looks the same every visit; the frame rate holds at every level.
 
 ---
 
@@ -830,12 +976,14 @@ negative pools), headless scenario tests, and benchmarks.
 | **2. Chemistry & microbial era** ✓ | Element pools, abiotic organics, strain fields, metabolic modules, endosymbiosis, run-until-milestone | Base bacteria spread; at least one new metabolism evolves; O₂ rises if oxygenic photosynthesis appears (all tested, plus methanogens making CH₄, exact carbon conservation and replay) |
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work |
+| **G. Geology & plate tectonics** (after 4) | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift cools the climate; stagnant lid on small worlds |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
 | **8. God tools & disasters** | Disasters, organism editing, selective pressures (live planet edits and terraforming arrived in Phase 1) | An impact winter gives an extinction and a recovery |
 | **9. Observation & polish** | Inspector, charts, tree, event log, save/load UX | A new player can follow one lineage through a disaster |
 | **10. Detail modes & scale** | Prebiotic chemistry, microscope mode, GPU climate, batched brains | The detailed eras run; budget targets are met |
+| **Z. Close-up view** (track) | Z1 region detail, Z2 landscape and instanced vegetation, Z3 ground with plants and creatures, Z4 material layer (§11.6) | Zoomed views never contradict the cell state; stable revisits; frame rate holds |
 
 ---
 
