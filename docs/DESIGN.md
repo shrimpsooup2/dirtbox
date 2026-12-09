@@ -187,6 +187,8 @@ spawned stochastically where heat and moisture allow.
   model and feeds groundwater.
 - Snowpack, glaciers and seasonal floods are included. Salinity is optional.
 - Water can be **blocked by placed material** (§9), so dams can work.
+- The full plan for lakes, rivers, groundwater, wetlands, ice, salt and how
+  life copes with water is §4.10.
 
 ### 4.5 Geology and soil
 - Today: a noise heightmap with vents, plus the player's terraforming. The full
@@ -327,6 +329,315 @@ trigger a supervolcano or flood basalt.
 hotspot leaves an age-ordered island chain; continents can assemble and rift;
 uplift of a range raises weathering and draws down CO₂; small or dry worlds
 fall into a stagnant lid; carbon and water stay conserved.
+
+### 4.10 Water: where it is, what shapes it, how life lives with it (plan)
+
+Water decides where life can be more often than anything else. The aim:
+- every store of water is real and conserved;
+- lakes, rivers, wetlands, ice and springs appear where geography and climate
+  put them, never painted on;
+- plants and animals pay real costs to get water, keep it, and live in it.
+
+**What Phase 1 built, and what this replaces.** Water is conserved exactly
+across air, snow, sea ice, soil and one ocean reservoir. Shortcuts that this
+plan removes (principle 9):
+- Each cell's soil holds 150 kg/m² of water, whatever its soil.
+- Snow beyond 20 m of water equivalent "flows away as glacier ice" at once.
+- Runoff reaches the sea within a day, so there is no river storage, no
+  travel time and no flood.
+- A lake is a whole cell. It has no volume of its own: it evaporates from the
+  global ocean and rains back into it.
+- There is no groundwater, no wetland, no permafrost and no salt.
+- Animals treat lakes as land and have no body water.
+
+#### Where water is
+
+Every reservoir below is a conserved pool. Earth's shares, for calibration
+(Shiklomanov 1993):
+
+| Reservoir | Earth | State per cell | Today |
+|---|---|---|---|
+| Ocean | 96.5% (1.34·10⁹ km³), residence ~3,000 years | Depth from terrain; salinity per sea basin | One global reservoir; no salt |
+| Ice sheets and glaciers | 1.7%, residence 10²–10⁵ years | Ice thickness; flows downhill; calves at the coast | Snow over 20 m runs off at once |
+| Groundwater | 1.7% (about half of it saline), residence 10²–10⁴ years | Aquifer storage and water-table depth; slow lateral flow | None |
+| Ground ice (permafrost) | 0.02% | Frozen share of the soil and the depth of the summer thaw | None |
+| Lakes | 0.013% (half of it saline) | Volume, so level and area; salinity; temperature; ice | Whole cell, yes or no |
+| Soil water | 0.001% | Two layers, topsoil and subsoil; capacity from depth and texture | One 150 kg/m² bucket |
+| Atmosphere | 0.001%, residence ~9 days | Vapour column | Built |
+| Wetlands | 0.001% | Saturated share of the cell | None |
+| Rivers | 0.0002%, residence weeks | Channel storage and discharge | Discharge only |
+| Living things | 0.0001% | Body water of every organism | None |
+| Crust and space | — | Water carried down at trenches and outgassed by volcanoes (§4.9); hydrogen lost to space from a moist upper atmosphere on hot worlds | None |
+
+- A global ledger sums every row. A leak is a bug, as for carbon.
+- Salt is conserved in the same way:
+  - rivers carry dissolved salts from weathering (§4.9) to the sea or to
+    closed basins;
+  - evaporation leaves the salt behind, and freezing rejects it from sea
+    ice;
+  - evaporite rock (G) buries it.
+
+#### Water inside a cell
+
+Cells are ~200 km across, and most lakes, rivers and wetlands are far
+smaller. So each land cell describes its water as shares of its area,
+decided by its own relief. This is the TOPMODEL idea (Beven & Kirkby 1979).
+- **Sub-cell relief.** Each cell keeps a distribution of heights and of the
+  wetness index ln(upslope area / slope).
+  - Before G, the distribution comes from the relief generated below the
+    cell (§11.6).
+  - After G, it also reflects the cell's geology: rift floors, glacial
+    scour, karst.
+- **Lakes** fill the cell's lowest ground. A lake's volume sets its level,
+  and its level and the relief set its area, depth and shoreline.
+- **Wetlands** are the share of the cell whose wetness index puts the water
+  table at the surface, given the cell's mean water-table depth.
+- **Rivers** have a length along the drainage network. Width follows
+  discharge, about 4·Q^0.5 m (Leopold & Maddock 1953), and depth and speed
+  follow the same hydraulic geometry.
+- **The energy balance and evaporation mix the cell's surfaces:** open
+  water, wetland, ice, bare ground and canopy. A lake-dotted cell stays
+  milder and moister than a dry one.
+- **The zoom view (§11.6) draws these shares** where the generated relief
+  puts them. It never draws more or less water than the cell holds.
+
+#### What makes each kind of water
+
+Nothing below is placed by hand. Each feature is the result of a rule run on
+the terrain, the climate and (later) the geology.
+
+| Feature | Forms where | What decides it |
+|---|---|---|
+| Fresh lake | Closed hollows in wet climates | Inflow beats evaporation, so the lake fills to its spill point and overflows downstream |
+| Salt lake, salt flat | Closed basins in dry climates: rain shadows, continental interiors | Evaporation balances inflow below the spill point. Salt carried in stays and concentrates; when inflow fails the lake dries to a salt flat. About a fifth of Earth's land drains to no sea |
+| Rift, crater, glacial and oxbow lakes | Rifts and volcanoes (G); ground scoured by glaciers; cut-off meanders | The hollow's origin sets depth and shape: few deep rift lakes, many small glacial ones |
+| Lasting river | Wherever groundwater feeds the channel | Baseflow from the aquifer carries it through the dry season |
+| Seasonal river, wadi | Dry and monsoon climates | Flows only after rain or snowmelt; between floods the bed lies dry |
+| Floodplain | Gentle lower courses | Discharge above the channel's capacity (about the 1.5-year flood) spreads over the plain |
+| Braided or meandering river | Steep, sediment-laden, bare banks, or gentle, vegetated banks | Stream power, sediment supply (G) and banks held by roots. Before land plants, rivers were mostly braided (Davies & Gibling 2010): life shapes rivers |
+| Waterfall, rapids, gorge | Steps in a river's long profile, hard rock, uplift | Slope along the drainage network; erosion (G) cuts them back |
+| Bog, fen, marsh, swamp | Flat or hollow ground with the water table at the surface: floodplains, coasts, tundra over permafrost | The saturated share of the cell; the water's source (rain → bog, groundwater → fen, floods → marsh or swamp); what grows there |
+| Spring, oasis | Where the water table meets the surface: the foot of slopes, faults, desert hollows over aquifers | Groundwater head above ground level. Deep aquifers keep water from wetter past climates (fossil water) |
+| Estuary, delta, lagoon | River mouths and low coasts | River discharge and sediment against waves and tides |
+| Tidal flats, salt marsh, mangroves | Gentle coasts with tides | Tidal range (moons and stars, below), shelf slope; mangroves need frost-free warmth |
+| Fjord | Coasts that were under ice | Glaciers cut valleys below sea level; the sea floods them when the ice retreats |
+| Glacier, ice sheet, ice shelf | Wherever snow outlasts summer year after year | Mass balance (snowfall against melt and sublimation). Ice flows downhill by Glen's law (shallow-ice flux ∝ H⁵·slope³) and calves where it meets the sea. Ice sheets lower sea level and press the crust down (§4.9) |
+| Permafrost, thaw lakes | Mean ground temperature below 0 °C | A ground heat store with a summer-thawed active layer. Frozen ground blocks drainage, so tundra summers are wet; thawing makes thaw lakes. About a quarter of northern land |
+| Sea ice | Built | Salt is rejected as the ice freezes |
+| Hot spring, geyser | Groundwater meeting heat: volcanic regions, rifts, hotspots | Heat flow (G) under an aquifer. A habitat for heat-loving microbes, and a second cradle for life beside sea-floor vents |
+| Fog desert | Cold coastal water under dry, sinking air | Condensation in the cool boundary layer. Fog and dew are counted as water reaching leaves, soil and bodies (in the Namib, they water both plants and beetles) |
+| Karst: sinking rivers, caves, big springs | Limestone (G) | CO₂-rich water dissolves the rock and rivers go underground. The caves are shelter (Phase 7) |
+
+**Tides** need something to pull them. Moons join the planet editor (§3).
+- *Tidal range* comes from the moons and stars, and grows on wide, shallow
+  shelves and in funnel-shaped bays.
+- *Worlds without tides:* a planet tidally locked to its star with no moon
+  has no tides.
+
+**Other worlds**
+- *Ocean worlds:* all water is sea. A very deep ocean grows high-pressure ice
+  on its floor, which cuts the water off from rock chemistry.
+- *Snowball worlds:* life holds on under thin tropical ice and at vents.
+- *Tidally locked worlds:* water can freeze out on the night side, and
+  glaciers flow back toward the terminator (Leconte et al. 2013).
+- *Hot worlds* past the moist-greenhouse limit lose their oceans to space.
+
+#### Water as a place to live
+
+Each water body has the properties that matter to life:
+- **Salinity:**
+  - fresh, below 0.5‰;
+  - brackish;
+  - sea, ~35‰;
+  - hypersaline, above 50‰ (the Dead Sea is 340‰).
+- **Temperature, with water's density maximum at 4 °C:**
+  - lakes freeze from the top;
+  - their deep water stays near 4 °C under the ice;
+  - stratified lakes turn over in spring and autumn.
+- **Dissolved O₂.** Solubility falls with warmth and salt (14.6 mg/L at
+  0 °C, 7.6 at 30 °C, fresh). A stratified lake's bottom can run out of
+  O₂, and waterlogged soil does within days.
+- **Light with depth.** Turbidity from sediment and plankton sets how deep
+  light reaches.
+- **Nutrients, pH, flow speed, depth and ice cover.** Bogs are acid and
+  soda lakes alkaline.
+
+Lakes, rivers and wetlands get their own dissolved pools and strain fields,
+not the ocean's. Then:
+- methanogens thrive in anoxic wetland soils, which makes wetlands a methane
+  source;
+- peat builds up where waterlogging stalls decay (Earth's peatlands hold
+  ~600 Gt C on ~3% of land);
+- salt-loving strains colour salt lakes;
+- mats build stromatolites in hypersaline lagoons.
+
+A salinity-tolerance gene joins the strain genome.
+
+#### How plants live with water
+
+Already built (§7.6.1):
+- carbon costs water (A/E);
+- roots buffer the soil's drying;
+- drought kills leaves kept through dry months;
+- deciduous plants shed leaves in bad months;
+- leaves pump soil water into the air.
+
+New, all as genes with costs:
+- **Rooting depth.** Roots reach the subsoil and groundwater, at a carbon
+  cost.
+  - Shallow grasses and deep-rooted trees can split the water by depth, as
+    in Walter's two-layer model of savannas.
+  - Phreatophytes line desert streams and oases.
+- **Water storage (succulence).** Water stored in stems and leaves carries a
+  plant through dry spells. It costs heavy tissue and slow growth.
+- **Water-saving photosynthesis.** C4 spends energy to concentrate CO₂,
+  which pays in hot, bright, low-CO₂ climates. CAM opens its pores only at
+  night, which is very thrifty with water but slow. Each wins only in its
+  own climate.
+- **The hydraulic height limit.** Lifting water costs 0.01 MPa per metre
+  against gravity, plus friction, and too much tension breaks the water
+  column (embolism).
+  - Height then depends on water and gravity as well as wood cost.
+  - The tallest forests should arise in wet, mild, foggy climates; Earth's
+    limit is ~120 m (Koch et al. 2004).
+- **Waterlogging tolerance.** Flooded soil has no oxygen for roots. Air
+  channels (aerenchyma) cost carbon and let roots breathe, so reeds,
+  swamp trees and mangroves can evolve. Plants without them drown.
+- **Salt tolerance.** Salty soil and water pull water out of roots.
+  Halophytes pay to exclude or store salt, which lets them live on salt
+  marshes, mangrove coasts and salt-lake shores.
+- **Aquatic forms by depth.** The `land` gene gains depth zones:
+  - emergent (reeds) in the shallows;
+  - floating-leaved and free-floating;
+  - submerged, limited by light at depth.
+- **Frozen soil and snow.**
+  - Frozen ground is a drought: evergreen leaves lose water that roots
+    can't replace.
+  - Snow insulates whatever is low enough to be buried.
+- **Fog and dew.** Canopies catch fog in proportion to their leaf area.
+- **Seeds by water.** Floating seeds travel down the drainage network and
+  along coasts, not only to neighbouring cells.
+- **Effects back on water.**
+  - Roots raise infiltration and recharge and cut runoff.
+  - Bank vegetation turns braided rivers into meandering ones.
+  - Bogs store carbon.
+  - Forests recycle rain inland.
+
+#### How animals live with water
+
+Lean tissue is ~70% water. Today that water is hidden inside the wet lean
+mass; each animal gets it as a separate, varying **body-water pool** with an
+exact ledger.
+
+**Water in:**
+- *Drinking* where the animal stands at water. Until Phase 5 it happens on
+  its own, like eating; then *thirst* becomes a brain input and *drink* an
+  actuator.
+- *Water in food:* leaves ~75%, prey ~70%, litter much less.
+- *Metabolic water* from burning food: 1.07 g per g of fat, 0.56 per g of
+  carbohydrate, 0.40 per g of protein. A kangaroo rat lives on this and its
+  food alone.
+
+**Water out:**
+- *Through the skin.* An integument gene sets permeability: frog skin
+  leaks, while waxy cuticle and scales seal.
+- *In breath.* Loss rises with metabolism and dry air; nasal heat exchangers
+  claw some back.
+- *In urine, to carry nitrogen away.* The form of the nitrogen waste is a
+  gene with real costs:
+
+  | Waste | Water per g N | Cost to make |
+  |---|---|---|
+  | Ammonia | ~500 mL | None |
+  | Urea | ~50 mL | ATP |
+  | Uric acid | ~10 mL | More ATP |
+
+  A *kidney* part sets how concentrated urine can be, at an upkeep cost.
+- *In faeces.* A longer gut dries them.
+- *Evaporative cooling* by sweating and panting: 2.4 MJ of heat per kg of
+  water. This fills the Phase 4 gap, so heat stress now costs water.
+- *Into eggs and young.* A shelled egg keeps its water on land.
+
+**Life in and around water:**
+- **Dehydration** slows the body, then kills. Most mammals die after
+  losing ~15–20% of their body mass as water; camels, many insects and frogs
+  tolerate 25–50%. It becomes a new cause of death.
+- **Small bodies dry fastest** (surface over volume). Snails and frogs need
+  humid air, rain, shelter or dormancy; snails seal their shells and
+  aestivate. Dormancy is the planned torpor actuator (§7.5).
+- **Osmoregulation.** Body fluids have a concentration set by a gene.
+  - Most sea invertebrates match seawater.
+  - Vertebrate-like bodies run at about a third of it.
+  - The cost is the salt gradient × skin and gill permeability: fresh water
+    floods in and must be pumped out, and seawater draws water out and must
+    be drunk while the salt is excreted.
+  - So moving between sea and river is a real barrier that needs evolved
+    gills, kidneys or salt glands. Salt lakes hold only a few specialists,
+    such as brine shrimp.
+- **Breathing.** Water holds ~1/30 the O₂ of air and is ~800× denser and
+  ~55× more viscous.
+  - A *gill* part takes O₂ from water and collapses in air.
+  - Lungs or skin breathing take O₂ from air.
+  - Aerobic power is capped by O₂ uptake, the planned aerobic ceiling (§7.5).
+  - Warm, still, oxygen-poor water favours air breathers, which is where
+    lungfish evolved.
+- **Moving through and around water.**
+  - Rivers flow, so swimming upstream costs extra, and drifting animals and
+    larvae are carried down.
+  - Deep or fast water stops walkers. Ice stops air-breathers surfacing and
+    is a bridge for walkers.
+  - Floods drown burrows and sweep away small bodies, and shallow water
+    drags at legs.
+- **Effects back on water.** Dung and urine fertilise water. Wallowing and
+  trampling make pools. Filter feeders clear water so light reaches deeper.
+  Dams wait for Phase 7.
+
+None of the familiar behaviour is written in: animals gathering at water
+holes in the dry season, migrations following the rains, frogs breeding in
+temporary ponds, fish running upstream to spawn. With water costs plus
+brains, these are what the emergence checks look for.
+
+#### Water on the living surface
+
+Animals live on a scaled-down copy of the planet (§12.4), where a living
+cell is only tens of metres across.
+- **Area shares carry over.** The sub-cell water map is scaled like
+  everything else, so the share of habitat that is lake, wetland or river,
+  and the shoreline per animal, match the real cell. The medium (land,
+  shallow water, deep water) becomes a property of the animal's position,
+  not of its cell.
+- **Rivers would vanish at that scale.** A real 100 m river would shrink to
+  a centimetre and stop being the barrier it is (rivers separate species).
+  The proposal: a river keeps its **real width, depth and current as a
+  crossing**. A walker that meets a river line must swim its real width, at
+  the real cost and risk, unless the river is frozen or dry. Lakes keep
+  their real depth for divers.
+
+#### Player tools and views
+
+- **Tools:** add or remove water, which extends the sea-level slider; dam or
+  drain a basin; salt or freshen a sea; melt or grow ice caps; set tides
+  through moons.
+- **Disasters (Phase 8):** floods, droughts, glacial-lake outbursts.
+- **Overlays:** surface water and wetlands, groundwater depth, salinity,
+  glaciers and permafrost, flood frequency.
+- **The inspector** shows each cell's water budget: where its water comes
+  from and where it goes.
+
+#### Stages and exit checks
+
+Order:
+- W1 and W2 build on G's relief, rock types and erosion (aquifers, karst,
+  deltas), so they follow G. A first pass can start on today's terrain.
+- W4 comes before Phase 5 (brains), so thirst exists to be sensed.
+
+| Stage | Builds | Exit checks |
+|---|---|---|
+| **W1 Water in the landscape** (climate) | Sub-cell relief; two-layer soil and groundwater with lateral flow and springs; river storage and travel time; lakes with volume, spill and salt; wetland shares; glaciers with flow and calving (replacing the snow cap); permafrost; salt budgets; mixed surfaces in the energy balance; moons and tides | Water and salt conserved exactly. In a dry rain-shadow basin a salt lake or salt flat forms, while a wet one overflows fresh. Flat wet lowlands and tundra are rich in wetland. Glaciers advance in cold, wet mountains and retreat when warmed. Only rivers fed by groundwater flow in the dry season. Earth's reservoirs come out in the right proportions |
+| **W2 Water chemistry** (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
+| **W3 Plants and water** (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
+| **W4 Animals and water** (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
+| **W5 Water on the living surface** (with Z and Phase 5) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
 
 ---
 
@@ -921,6 +1232,9 @@ it is the authoritative ground there.
 - Relief below cell scale: fractal noise shaped by the cell's slope and, once
   §4.9 exists, by its geology (folded ranges, volcanic cones, river valleys
   carved along the drainage).
+- Water: lakes, wetlands, river channels and ice drawn from each cell's
+  water shares and sub-cell relief (§4.10), so the view never shows more or
+  less water than the cell holds.
 - Vegetation: GPU instancing with impostors at distance and meshes up close,
   a budget of ~200k instances; cohort data per tile decides species mix,
   counts and sizes.
@@ -1101,6 +1415,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** (after 4) | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift cools the climate; stagnant lid on small worlds |
+| **W. Water** (after G, before 5) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |

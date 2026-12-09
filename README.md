@@ -66,7 +66,9 @@ real animals in what it eats. The tests check that ledgers balance, fed animals 
 ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
 arrive they forage by random walk.
 
-Next: Phase G (geology and plate tectonics), then Phase 5 (brains).
+Next: Phase G (geology and plate tectonics), then W (water: lakes, rivers, groundwater,
+wetlands, ice and salt where geography puts them, and how plants and animals get, keep and
+live in water; design §4.10), then Phase 5 (brains).
 
 ## Build and run
 
