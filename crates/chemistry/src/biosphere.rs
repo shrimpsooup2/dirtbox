@@ -542,7 +542,7 @@ impl Biosphere {
                     if c.is_ice_covered(cell) {
                         light *= 0.05;
                     }
-                } else if c.snow[i] > 20.0 {
+                } else if c.snow(i) > 20.0 {
                     light *= 0.1;
                 }
                 light

@@ -1966,7 +1966,7 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
         }
     } else if c.land.lake_share[i] > 0.5 {
         "Lake"
-    } else if c.snow[i] > 100.0 {
+    } else if c.snow(i) > 100.0 {
         "Snow-covered land"
     } else {
         "Land"
@@ -2022,8 +2022,8 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                 row(ui, "Sea ice", format!("{:.2} m", c.sea_ice[i]));
             }
             if !ocean {
-                if c.snow[i] > 1.0 {
-                    row(ui, "Snow", format!("{:.0} cm water", c.snow[i] / 10.0));
+                if c.snow(i) > 1.0 {
+                    row(ui, "Snow", format!("{:.0} cm water", c.snow(i) / 10.0));
                 }
                 row(
                     ui,

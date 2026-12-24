@@ -89,19 +89,17 @@ impl WorldState {
                 .sum::<f64>()
                 / total,
             temperature,
-            ice: self.climate.snow.clone(),
+            ice: (0..n).map(|i| self.climate.glaciers.water(i)).collect(),
             ice_volume: self.ice_volume(),
         }
     }
 
     /// Water lying on land as snow and ice, m³.
-    fn ice_volume(&self) -> f64 {
+    pub fn ice_volume(&self) -> f64 {
         let area = &self.climate.geometry().area;
-        self.climate
-            .snow
-            .iter()
-            .zip(area)
-            .map(|(s, a)| s * a / 1_000.0)
+        area.iter()
+            .enumerate()
+            .map(|(i, a)| self.climate.glaciers.water(i) * a / 1_000.0)
             .sum()
     }
 

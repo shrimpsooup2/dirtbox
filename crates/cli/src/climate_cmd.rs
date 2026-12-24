@@ -151,7 +151,7 @@ pub fn run(cfg: ClimateRun) -> Result<(), String> {
             mean(&|i| climate.cloud[i]),
             mean(&|i| climate.vapour[i]
                 / dirtbox_climate::physics::saturated_column_water(climate.temperature[i], g)),
-            mean(&|i| climate.snow[i]),
+            mean(&|i| climate.snow(i)),
             mean(&|i| climate.sea_ice[i]),
             mean(&|i| climate.insolation[i]),
         );

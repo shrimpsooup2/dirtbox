@@ -12,13 +12,17 @@
 //!   to the surface and the steeper the land. That is what keeps rivers
 //!   running between rains. Where the table meets the surface, the ground is a
 //!   **wetland**.
+//! - **Frost** creeps down from the surface in cold seasons and thaws from the
+//!   top in warm ones (Stefan's law). Where it outlasts the summers it is
+//!   permafrost: water can't drain through it, so the thawed layer above turns
+//!   to bog.
 //! - **Rivers** hold water on its way: Manning's law sets how fast it flows.
 //! - **Lakes** lie in the landscape's closed hollows. A lake's volume sets its
 //!   level, and its level its area; one that rises to the rim spills over.
 //!
 //! Every kilogram is accounted for: [`LandWater::total`] sums all stores.
 
-use dirtbox_core::consts::FRESH_WATER_DENSITY as WATER;
+use dirtbox_core::consts::{FRESH_WATER_DENSITY as WATER, LATENT_FUSION};
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_planet::{Drainage, Terrain};
 
@@ -72,6 +76,19 @@ pub const DEEPEST_TABLE: f64 = 1000.0;
 const TRANSMISSIVITY: f64 = 2.0e-3;
 const SEEP_FADE: f64 = 100.0;
 
+// --- Frost --------------------------------------------------------------------
+/// Heat conducted by soil and by snow, W m⁻¹ K⁻¹, and the density of snow on
+/// the ground, kg m⁻³.
+const SOIL_CONDUCTS: f64 = 1.2;
+const SNOW_CONDUCTS: f64 = 0.2;
+const SNOW_DENSITY: f64 = 300.0;
+/// Water that freezes in a cubic metre of wet ground, kg.
+const GROUND_WATER: f64 = 300.0;
+/// Frost this deep shuts off the groundwater below it, m.
+const SEALING_FROST: f64 = 0.5;
+/// Rain and meltwater that frozen ground still takes in.
+const FROZEN_INTAKE: f64 = 0.15;
+
 // --- Rivers -------------------------------------------------------------------
 /// River width, m, is this times √(discharge in m³/s) (Leopold & Maddock 1953).
 const RIVER_WIDTH: f64 = 4.0;
@@ -120,6 +137,11 @@ pub struct LandWater {
     pub subsoil: Vec<f64>,
     /// Depth of the water table below the surface, m (0 in the ocean).
     pub water_table: Vec<f64>,
+    /// Depth of the bottom of the frost, and of the layer thawed above it, m.
+    pub frost: Vec<f64>,
+    pub thaw: Vec<f64>,
+    /// Whether the surface froze in the last step.
+    freezing: Vec<bool>,
     /// Water in river channels, kg per cell.
     pub channel: Vec<f64>,
     /// Lake water in each cell, kg per cell.
@@ -148,11 +170,25 @@ pub struct Drying {
     pub marsh: f64,
     pub top: f64,
     pub sub: f64,
+    /// From snow, which takes its heat of melting too.
+    pub snow: f64,
 }
 
 impl Drying {
+    /// Keeps only `share` of what the ground gives up.
+    pub fn shrink(&mut self, share: f64) {
+        for rate in [
+            &mut self.lake,
+            &mut self.marsh,
+            &mut self.top,
+            &mut self.sub,
+        ] {
+            *rate *= share;
+        }
+    }
+
     pub fn total(&self) -> f64 {
-        self.lake + self.marsh + self.top + self.sub
+        self.lake + self.marsh + self.top + self.sub + self.snow
     }
 }
 
@@ -311,6 +347,9 @@ impl LandWater {
                 .map(|i| land(i, 0.5 * form.sub_capacity[i]))
                 .collect(),
             water_table: (0..n).map(|i| land(i, 3.0)).collect(),
+            frost: vec![0.0; n],
+            thaw: vec![0.0; n],
+            freezing: vec![false; n],
             form,
             channel: vec![0.0; n],
             lake: vec![0.0; n],
@@ -374,6 +413,54 @@ impl LandWater {
         }
     }
 
+    /// Height between a cell's lowest and highest ground, m.
+    pub fn spread(&self, i: usize) -> f64 {
+        self.form.spread[i]
+    }
+
+    /// Share of the soil that isn't frozen, 0–1.
+    pub fn thawed(&self, i: usize) -> f64 {
+        if self.frost[i] <= self.thaw[i] {
+            1.0
+        } else {
+            let depth = self.soil_capacity(i) / SOIL_HOLDS;
+            // What frost hasn't reached yet, and what has thawed again.
+            ((self.thaw[i] + (depth - self.frost[i]).max(0.0)) / depth).clamp(0.0, 1.0)
+        }
+    }
+
+    /// How firmly frost seals off the ground below, 0–1.
+    fn sealed(&self, i: usize) -> f64 {
+        ((self.frost[i] - self.thaw[i]) / SEALING_FROST).clamp(0.0, 1.0)
+    }
+
+    /// Freezes or thaws the ground for `dt` seconds under a surface at
+    /// `celsius` °C and `snow` kg/m² of insulating snow. Heat crosses the snow
+    /// and the ground that has already changed, and is used up freezing or
+    /// thawing the water beyond (Stefan 1891).
+    pub fn freeze(&mut self, i: usize, celsius: f64, snow: f64, dt: f64) {
+        let blanket = snow / SNOW_DENSITY / SNOW_CONDUCTS;
+        let moved = |depth: f64| {
+            let resistance = depth.max(0.05) / SOIL_CONDUCTS + blanket;
+            celsius.abs() * dt / (resistance * LATENT_FUSION * GROUND_WATER)
+        };
+        self.freezing[i] = celsius < 0.0;
+        if celsius < 0.0 {
+            if self.thaw[i] > 0.0 {
+                // The thawed layer freezes from the top.
+                self.thaw[i] = (self.thaw[i] - moved(0.3)).max(0.0);
+            } else {
+                self.frost[i] += moved(self.frost[i]);
+            }
+        } else if self.frost[i] > 0.0 {
+            self.thaw[i] += moved(self.thaw[i]);
+            if self.thaw[i] >= self.frost[i] {
+                self.thaw[i] = 0.0;
+                self.frost[i] = 0.0;
+            }
+        }
+    }
+
     /// Mean depth of a cell's lakes, m (0 without any).
     pub fn lake_depth(&self, geo: &Geometry, i: usize) -> f64 {
         if self.lake_share[i] > 0.0 {
@@ -403,10 +490,19 @@ impl LandWater {
         let (top, sub) = (self.topsoil[i].max(0.0), self.subsoil[i].max(0.0));
         // Bare ground dries from its topsoil, ever more slowly. Roots draw on
         // the whole soil and keep up until about half its water is gone.
-        let bare = (1.0 - cover) * self.surface_wetness(i);
-        let roots = cover * CANOPY_BREATHES * (self.soil_wetness(i) / (1.0 - EASY_WATER)).min(1.0);
+        let thawed_top = if self.frost[i] > 0.0 {
+            (self.thaw[i] / TOPSOIL).min(1.0)
+        } else {
+            1.0
+        };
+        let bare = (1.0 - cover) * self.surface_wetness(i) * thawed_top;
+        let roots = self.thawed(i)
+            * cover
+            * CANOPY_BREATHES
+            * (self.soil_wetness(i) / (1.0 - EASY_WATER)).min(1.0);
         let from_top = top / (top + sub).max(1e-12);
         Drying {
+            snow: 0.0,
             // Guard: a lake can't lose more than half its water in a step.
             lake: (potential * open).min(0.5 * self.lake[i] / (geo.area[i] * dt)),
             marsh: potential * marsh * (CANOPY_BREATHES + (1.0 - CANOPY_BREATHES) * (1.0 - cover)),
@@ -452,7 +548,10 @@ impl LandWater {
             let saturated = (self.wetland[i] / dry_land).min(1.0);
             // Elsewhere the hardest showers outrun what the ground can take in.
             let cover = 1.0 - (-0.5 * leaves).exp();
-            let intake = BARE_INTAKE + cover * (PLANTED_INTAKE - BARE_INTAKE);
+            let mut intake = BARE_INTAKE + cover * (PLANTED_INTAKE - BARE_INTAKE);
+            if self.frost[i] > 0.0 && self.thaw[i] < 0.05 {
+                intake *= FROZEN_INTAKE;
+            }
             let too_fast = (-STORM_SHARE * intake * dt / landing).exp();
             runs_off = landing * (saturated + (1.0 - saturated) * too_fast);
             let mut sinking = landing - runs_off;
@@ -473,6 +572,10 @@ impl LandWater {
                 }
                 sinking = through;
             }
+            // Frozen ground below sends it sideways to the streams instead.
+            let held_up = sinking * self.sealed(i);
+            runs_off += held_up;
+            sinking -= held_up;
             self.water_table[i] -= sinking / (YIELD * WATER);
             if self.water_table[i] < 0.0 {
                 // Full to the surface: the rest runs off.
@@ -502,15 +605,14 @@ impl LandWater {
         self.covered = (self.covered + dt).min(year.max(dt));
     }
 
+    /// Planet time the yearly means cover so far, s.
+    pub fn covered(&self) -> f64 {
+        self.covered
+    }
+
     /// Notes what open water would lose here (evaporation less rain, kg m⁻² s⁻¹).
     pub fn note_lake_loss(&mut self, i: usize, loss: f64, dt: f64) {
         self.lake_loss[i] += (loss - self.lake_loss[i]) * dt / self.covered.max(dt);
-    }
-
-    /// Adds water straight to the streams (a melting glacier's, kg m⁻²).
-    pub fn run_off(&mut self, i: usize, water: f64, dt: f64) {
-        self.to_rivers[i] += water;
-        self.runoff[i] += water / self.covered.max(dt);
     }
 
     /// Moves `dt` seconds of water down the rivers, into and out of the lakes,
@@ -668,12 +770,22 @@ impl LandWater {
     /// The share of each cell where the water table meets the surface.
     fn map_wetlands(&mut self, terrain: &Terrain) {
         for i in 0..self.wetland.len() {
+            // Over frozen ground, water stands in the thawed layer: the fuller
+            // the soil, the nearer to the surface.
+            let sealed = self.sealed(i);
+            if sealed > 0.0 && self.freezing[i] {
+                // Frozen bogs wait for the next thaw as they are.
+                continue;
+            }
+            let mut table = self.water_table[i];
+            if sealed > 0.0 {
+                let perched = self.thaw[i] * (1.0 - self.soil_wetness(i));
+                table += sealed * (perched.min(table) - table);
+            }
             self.wetland[i] = if terrain.ocean_mask()[i] {
                 0.0
             } else {
-                LOW_GROUND
-                    * (-0.5 * TIGHTENING * self.water_table[i]).exp()
-                    * (1.0 - self.lake_share[i])
+                LOW_GROUND * (-0.5 * TIGHTENING * table).exp() * (1.0 - self.lake_share[i])
             };
         }
     }
@@ -739,6 +851,10 @@ impl LandWater {
             self.topsoil[i] = self.form.top_capacity[i] * coarse.surface_wetness(k);
             self.subsoil[i] = self.form.sub_capacity[i] * coarse.soil_wetness(k);
             self.water_table[i] = coarse.water_table[k];
+            self.frost[i] = coarse.frost[k];
+            self.thaw[i] = coarse.thaw[k];
+            self.freezing[i] = coarse.freezing[k];
+            self.wetland[i] = coarse.wetland[k] * (1.0 - self.lake_share[i]);
             self.runoff[i] = coarse.runoff[k];
             self.baseflow[i] = coarse.baseflow[k];
             self.lake_loss[i] = coarse.lake_loss[k];
@@ -829,6 +945,8 @@ impl LandWater {
             &mut self.topsoil,
             &mut self.subsoil,
             &mut self.water_table,
+            &mut self.frost,
+            &mut self.thaw,
             &mut self.channel,
             &mut self.lake,
             &mut self.lake_share,
@@ -1021,6 +1139,41 @@ mod tests {
         assert!(flat > 0.15, "{flat}");
         assert!(steep < 0.3 * flat, "{steep} vs {flat}");
         assert!(dry < 0.3 * flat, "{dry} vs {flat}");
+    }
+
+    #[test]
+    fn permafrost_outlasts_cold_summers_and_makes_bogs() {
+        // Twenty years of seasons, ±15 K around `mean`. Returns the deepest
+        // frost and thaw of the last year, and the wetland of its summer.
+        let run = |mean: f64| {
+            let mut b = Bench::new(2e-5, 0.0);
+            let i = b.land().next().unwrap();
+            let (mut frost, mut thaw, mut wet) = (0.0f64, 0.0f64, 0.0);
+            for d in 0..20 * 365 {
+                let celsius = mean + 15.0 * (d as f64 / 365.0 * std::f64::consts::TAU).sin();
+                let snow = if celsius < 0.0 { 60.0 } else { 0.0 };
+                for j in b.land().collect::<Vec<_>>() {
+                    b.water.freeze(j, celsius, snow, DAY);
+                }
+                b.day(|_| if celsius > 0.0 { 2.0 } else { 0.0 }, 1.0);
+                if d >= 19 * 365 {
+                    frost = frost.max(b.water.frost[i]);
+                    thaw = thaw.max(b.water.thaw[i]);
+                    if d % 365 == 130 {
+                        wet = b.water.wetland[i];
+                    }
+                }
+            }
+            let left = b.water.frost[i];
+            (frost, thaw, wet, left)
+        };
+        let (frost, thaw, bog, _) = run(-6.0);
+        assert!(frost > 3.0, "{frost} m");
+        assert!((0.4..2.5).contains(&thaw), "active layer {thaw} m");
+        let (mild_frost, _, mild, _) = run(6.0);
+        assert!((0.1..2.0).contains(&mild_frost), "{mild_frost} m");
+        assert!(bog > 1.5 * mild, "{bog} vs {mild}");
+        assert_eq!(run(18.0).0, 0.0);
     }
 
     #[test]

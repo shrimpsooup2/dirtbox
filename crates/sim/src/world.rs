@@ -178,12 +178,17 @@ impl WorldState {
             h.write_f64(self.climate.vapour[i]);
             h.write_f64(self.climate.aloft[i]);
             h.write_f64(self.climate.sea_ice[i]);
-            h.write_f64(self.climate.snow[i]);
+            for snow in self.climate.glaciers.snow[i] {
+                h.write_f64(snow);
+            }
+            h.write_f64(self.climate.glaciers.ice[i]);
             let land = &self.climate.land;
             for store in [
                 &land.topsoil,
                 &land.subsoil,
                 &land.water_table,
+                &land.frost,
+                &land.thaw,
                 &land.channel,
                 &land.lake,
             ] {
@@ -535,6 +540,10 @@ impl World {
             vegetation,
             animals,
         };
+        let ice = state.ice_volume();
+        if let Some(g) = &mut state.geology {
+            g.count_ice(ice);
+        }
         state.follow_volcanoes();
         if config.seed_life {
             state.seed_life();

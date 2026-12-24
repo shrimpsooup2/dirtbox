@@ -77,6 +77,12 @@ impl Geology {
         self.fill_to(grid, planet, terrain, ice_volume);
     }
 
+    /// Counts ice sheets that a new world starts with (m³ of water) as water
+    /// beyond what fills its seas: if they melt, the sea rises.
+    pub fn count_ice(&mut self, ice_volume: f64) {
+        self.water += ice_volume;
+    }
+
     /// Adds or removes water until the sea stands at `level` on the terrain's
     /// scale. Its weight presses the sea floor down (or lets it rise).
     pub fn set_sea_level(
