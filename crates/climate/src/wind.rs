@@ -8,10 +8,14 @@
 //!   planets, and narrower for fast spinners, which then get more bands.
 //! - The rest of each hemisphere is split into alternating indirect and
 //!   direct cells of similar width (Earth: Ferrel + polar).
-//! - The pattern is centred on the thermal equator, so the rain belt (ITCZ)
-//!   follows the sun's seasons.
+//! - The pattern is centred on the thermal equator, where the air near the
+//!   ground holds most heat and moisture (Privé & Plumb 2007), so the rain
+//!   belt (ITCZ) follows the sun's seasons. It is found region by region:
+//!   summer-hot continents pull the belt far from the equator, while over the
+//!   sea it hardly moves. That is what makes monsoons.
 //! - Surface flow toward the equator is turned westward by Coriolis (trade
-//!   winds); flow toward the pole is turned eastward (westerlies).
+//!   winds); flow toward the pole is turned eastward (westerlies), and so are
+//!   trades that cross the equator toward a monsoon.
 //! - Air rises where surface flows converge (rainy) and sinks where they
 //!   diverge (dry: the subtropical deserts).
 //!
@@ -32,6 +36,10 @@ pub struct WindField {
     pub ascent: Vec<f64>,
     /// Lift from blowing uphill (positive) or downhill (negative).
     pub orographic: Vec<f64>,
+    /// How much travelling storms stir the air, 0–1. They feed on the
+    /// temperature contrasts outside the tropical cell; inside it, contrasts
+    /// are weak and so is the stirring.
+    pub storminess: Vec<f64>,
 }
 
 pub struct CirculationInputs<'a> {
@@ -45,6 +53,8 @@ pub struct CirculationInputs<'a> {
     pub obliquity: f64,
     /// Sea-level-equivalent temperature per cell, K.
     pub theta: &'a [f64],
+    /// `theta` plus the heat of condensation in the air near the ground, K.
+    pub moist_heat: &'a [f64],
     /// Height above sea level per cell (0 over ocean), m.
     pub land_height: &'a [f64],
     pub speed_scale: f64,
@@ -60,6 +70,12 @@ pub struct CirculationSummary {
 }
 
 const LAT_BINS: usize = 90;
+/// Slices of longitude for the thermal equator, and how many slices to either
+/// side feed the same rising air (30°, the width of a continent).
+const SECTORS: usize = 36;
+const REACH: i64 = 3;
+/// Stirring by weather near the thermal equator, relative to the storm tracks.
+const CALM_TROPICS: f64 = 0.25;
 /// Length scale of the temperature contrasts that drive local breezes, m.
 const THERMAL_LENGTH: f64 = 400e3;
 /// Safety cap on surface wind, m s⁻¹.
@@ -76,6 +92,7 @@ pub fn compute(inputs: &CirculationInputs) -> (WindField, CirculationSummary) {
     };
     let mut wind = vec![Vec3::ZERO; n];
     let mut ascent = vec![0.0; n];
+    let mut storminess = vec![1.0; n];
 
     // Overall wind strength grows with the temperature contrast that drives it.
     let strength = (contrast.max(1.0) / 40.0).sqrt().clamp(0.3, 2.0) * inputs.speed_scale;
@@ -94,7 +111,7 @@ pub fn compute(inputs: &CirculationInputs) -> (WindField, CirculationSummary) {
         }
     } else {
         let max_shift = (inputs.obliquity.to_degrees() + 8.0).min(45.0);
-        let thermal_equator = thermal_equator(&profile, max_shift);
+        let equators = thermal_equators(grid, inputs.moist_heat, max_shift);
         let speed_ratio = (EARTH_ROTATION_RATE * EARTH_RADIUS)
             / (inputs.rotation_rate.abs() * inputs.radius).max(1.0);
         let hadley = (30.0 * speed_ratio * (contrast.max(1.0) / 40.0).sqrt()).clamp(8.0, 90.0);
@@ -104,7 +121,7 @@ pub fn compute(inputs: &CirculationInputs) -> (WindField, CirculationSummary) {
         } else {
             ((rest / hadley).round() as usize).max(1)
         };
-        summary.thermal_equator = thermal_equator;
+        summary.thermal_equator = equators.iter().sum::<f64>() / equators.len() as f64;
         summary.hadley_extent = hadley;
         summary.cells_per_hemisphere = 1 + others;
 
@@ -112,6 +129,7 @@ pub fn compute(inputs: &CirculationInputs) -> (WindField, CirculationSummary) {
             let p = grid.position(c);
             let lat = p.latitude().to_degrees();
             let (east, north) = grid.east_north(c);
+            let thermal_equator = at_longitude(&equators, p.longitude());
             // Distance from the thermal equator, stretched so each side spans 0–90.
             let (s, poleward_sign) = if lat >= thermal_equator {
                 (
@@ -132,13 +150,19 @@ pub fn compute(inputs: &CirculationInputs) -> (WindField, CirculationSummary) {
                 (k + 1, (s - hadley - k as f64 * w) / w)
             };
             let x = x.clamp(0.0, 1.0);
+            if others > 0 {
+                let edge = ((s / hadley - 0.5) / 0.5).clamp(0.0, 1.0);
+                storminess[c as usize] = CALM_TROPICS + (1.0 - CALM_TROPICS) * edge;
+            }
             // Even bands (Hadley, polar…) are thermally direct: surface flow
             // toward the equator side. Odd bands (Ferrel…) are indirect.
             let direct = band % 2 == 0;
             let shape = (std::f64::consts::PI * x).sin();
             let equatorward = if direct { 1.0 } else { -1.0 };
             let v_north = -poleward_sign * equatorward * 1.5 * strength * shape;
-            let u_east = -equatorward * 6.0 * strength * shape;
+            // The planet's spin turns the flow, more strongly away from the
+            // equator, where it doesn't turn it at all.
+            let u_east = 4.0 * v_north * (lat / 5.0).clamp(-1.0, 1.0);
             wind[c as usize] = east * u_east + north * v_north;
             ascent[c as usize] = (std::f64::consts::PI * x).cos() * if direct { 1.0 } else { -1.0 };
         }
@@ -172,6 +196,7 @@ pub fn compute(inputs: &CirculationInputs) -> (WindField, CirculationSummary) {
             wind,
             ascent,
             orographic,
+            storminess,
         },
         summary,
     )
@@ -228,14 +253,63 @@ fn zonal_profile(grid: &GeodesicGrid, theta: &[f64]) -> (Vec<f64>, f64) {
     (smooth, contrast)
 }
 
-/// Latitude (degrees) of the warmest point of the zonal profile, limited to
-/// ±`max_shift` and eased so the rain belt moves smoothly.
-fn thermal_equator(profile: &[f64], max_shift: f64) -> f64 {
+/// Thermal equator (degrees) for each of `SECTORS` slices of longitude, from
+/// the air within about `REACH` slices to either side.
+fn thermal_equators(grid: &GeodesicGrid, moist_heat: &[f64], max_shift: f64) -> Vec<f64> {
+    let mut sum = vec![[0.0; LAT_BINS]; SECTORS];
+    let mut weight = vec![[0.0; LAT_BINS]; SECTORS];
+    for c in grid.cells() {
+        let x = sector(grid.longitude(c));
+        let (s, b) = (x as usize % SECTORS, lat_bin(grid.latitude(c)));
+        sum[s][b] += moist_heat[c as usize] * grid.area(c);
+        weight[s][b] += grid.area(c);
+    }
+    (0..SECTORS)
+        .map(|s| {
+            let profile: Vec<Option<f64>> = (0..LAT_BINS)
+                .map(|b| {
+                    let (mut t, mut w) = (0.0, 0.0);
+                    for d in -REACH..=REACH {
+                        let k = (s as i64 + d).rem_euclid(SECTORS as i64) as usize;
+                        let near = 1.0 - d.abs() as f64 / (REACH + 1) as f64;
+                        // Neighbouring latitudes count too, which smooths the
+                        // profile and bridges gaps on coarse grids.
+                        for b in b.saturating_sub(2)..=(b + 2).min(LAT_BINS - 1) {
+                            t += near * sum[k][b];
+                            w += near * weight[k][b];
+                        }
+                    }
+                    (w > 0.0).then(|| t / w)
+                })
+                .collect();
+            thermal_equator(&profile, max_shift)
+        })
+        .collect()
+}
+
+/// Position of a longitude (radians) along the slices, 0 to `SECTORS`.
+fn sector(longitude: f64) -> f64 {
+    (longitude / std::f64::consts::TAU).rem_euclid(1.0) * SECTORS as f64
+}
+
+/// Value at a longitude (radians), between the centres of the slices.
+fn at_longitude(values: &[f64], longitude: f64) -> f64 {
+    let x = sector(longitude) - 0.5;
+    let k = x.floor();
+    let f = x - k;
+    let at = |k: f64| values[k.rem_euclid(SECTORS as f64) as usize % SECTORS];
+    at(k) * (1.0 - f) + at(k + 1.0) * f
+}
+
+/// Latitude (degrees) of the warmest point of a north–south profile, limited
+/// to ±`max_shift` and eased so the rain belt moves smoothly.
+fn thermal_equator(profile: &[Option<f64>], max_shift: f64) -> f64 {
     let lat_of = |b: usize| -90.0 + (b as f64 + 0.5) * 180.0 / LAT_BINS as f64;
     // Weighted centroid of the warmest part of the profile.
-    let max = profile.iter().copied().fold(f64::MIN, f64::max);
+    let max = profile.iter().flatten().copied().fold(f64::MIN, f64::max);
     let (mut s, mut w) = (0.0, 0.0);
-    for (b, &t) in profile.iter().enumerate() {
+    for (b, t) in profile.iter().enumerate() {
+        let Some(t) = t else { continue };
         let weight = (t - (max - 3.0)).max(0.0);
         s += lat_of(b) * weight;
         w += weight;
@@ -289,6 +363,7 @@ mod tests {
             sun_direction: Vec3::new(1.0, 0.0, 0.0),
             obliquity: 0.4,
             theta,
+            moist_heat: theta,
             land_height: &zeros,
             speed_scale: 1.0,
         })
@@ -360,6 +435,36 @@ mod tests {
             .collect();
         let (_, s) = run(&grid, &theta, EARTH_ROTATION_RATE);
         assert!(s.thermal_equator > 8.0, "{}", s.thermal_equator);
+    }
+
+    #[test]
+    fn a_hot_continent_pulls_the_rain_belt_toward_it() {
+        let grid = GeodesicGrid::new(16);
+        // Northern summer over land in one hemisphere of longitude.
+        let theta: Vec<f64> = grid
+            .cells()
+            .map(|c| {
+                let sea = 300.0 - 50.0 * grid.latitude(c).sin().powi(2);
+                let (lat, lon) = (grid.latitude(c).to_degrees(), grid.longitude(c));
+                let land = (10.0..45.0).contains(&lat) && lon.cos() > 0.5;
+                if land { sea + 12.0 } else { sea }
+            })
+            .collect();
+        let equators = thermal_equators(&grid, &theta, 31.0);
+        let (over_land, over_sea) = (at_longitude(&equators, 0.0), at_longitude(&equators, 3.1));
+        assert!(over_land > 12.0, "{over_land}");
+        assert!(over_sea.abs() < 3.0, "{over_sea}");
+        // Air crossing the equator toward it turns eastward, as in the Indian
+        // Ocean's summer monsoon.
+        let (field, _) = run(&grid, &theta, EARTH_ROTATION_RATE);
+        let c = grid.locate(Vec3::new(
+            8f64.to_radians().cos(),
+            0.0,
+            8f64.to_radians().sin(),
+        ));
+        let (east, north) = grid.east_north(c);
+        let wind = field.wind[c as usize];
+        assert!(wind.dot(east) > 0.5 && wind.dot(north) > 0.0, "{wind:?}");
     }
 
     #[test]

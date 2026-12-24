@@ -144,14 +144,34 @@ fn sum(n: usize, f: impl Fn(usize) -> f64 + Sync) -> f64 {
 ///
 /// (C_i A_i/dt) x'_i + Σ_j K_ij (x'_i − x'_j) = (C_i A_i/dt) x_i
 pub fn diffuse_implicit(geo: &Geometry, x: &mut [f64], capacity: &[f64], k: f64, dt: f64) -> usize {
-    diffuse_implicit_limited(geo, x, capacity, k, dt, 1000)
+    diffuse_implicit_limited(geo, x, capacity, &geo.conductance, k, dt, 1000)
 }
 
-/// [`diffuse_implicit`] with a cap on solver iterations (conservation stays exact).
+/// Mixes a column quantity `q` (per m²) between neighbours, where `open` is the
+/// part of a sea-level column above each cell's ground: columns share only the
+/// air above the higher of the two. `k` is the diffusivity of each cell's
+/// weather, m² s⁻¹. Σ q·A is conserved.
+pub fn mix_columns(geo: &Geometry, q: &mut [f64], open: &[f64], k: &[f64], dt: f64) {
+    let conductance: Vec<f64> = (0..geo.cell_count())
+        .flat_map(|i| {
+            geo.edges(i).map(move |e| {
+                let j = geo.neighbour[e];
+                0.5 * (k[i] + k[j]) * geo.conductance[e] * open[i].min(open[j])
+            })
+        })
+        .collect();
+    let mut at_sea_level = collect(q.len(), |i| q[i] / open[i]);
+    diffuse_implicit_limited(geo, &mut at_sea_level, open, &conductance, 1.0, dt, 1000);
+    fill(q, |i| at_sea_level[i] * open[i]);
+}
+
+/// [`diffuse_implicit`] with its own conductance for each edge and a cap on
+/// solver iterations (conservation stays exact).
 pub fn diffuse_implicit_limited(
     geo: &Geometry,
     x: &mut [f64],
     capacity: &[f64],
+    conductance: &[f64],
     k: f64,
     dt: f64,
     max_iterations: usize,
@@ -159,12 +179,12 @@ pub fn diffuse_implicit_limited(
     let n = x.len();
     let mass = collect(n, |i| capacity[i] * geo.area[i] / dt);
     let diag = collect(n, |i| {
-        mass[i] + geo.edges(i).map(|e| k * geo.conductance[e]).sum::<f64>()
+        mass[i] + geo.edges(i).map(|e| k * conductance[e]).sum::<f64>()
     });
     let apply = |v: &[f64], i: usize| {
         let mut s = diag[i] * v[i];
         for e in geo.edges(i) {
-            s -= k * geo.conductance[e] * v[geo.neighbour[e]];
+            s -= k * conductance[e] * v[geo.neighbour[e]];
         }
         s
     };
@@ -205,7 +225,19 @@ pub fn smooth(geo: &Geometry, x: &mut [f64], length: f64) {
     let unit = vec![1.0; x.len()];
     // An approximate smoothing is all that's needed; a few iterations get the
     // shape right, and the final correction keeps the total exact.
-    diffuse_implicit_limited(geo, x, &unit, 1.0, length * length, 20);
+    diffuse_implicit_limited(geo, x, &unit, &geo.conductance, 1.0, length * length, 20);
+}
+
+/// [`smooth`] with its own length scale for each cell, m.
+pub fn smooth_by(geo: &Geometry, x: &mut [f64], length: &[f64]) {
+    let unit = vec![1.0; x.len()];
+    let conductance: Vec<f64> = (0..geo.cell_count())
+        .flat_map(|i| {
+            geo.edges(i)
+                .map(move |e| geo.conductance[e] * length[i] * length[geo.neighbour[e]])
+        })
+        .collect();
+    diffuse_implicit_limited(geo, x, &unit, &conductance, 1.0, 1.0, 40);
 }
 
 /// Velocity normal to each edge (m s⁻¹, positive from the cell toward its
@@ -250,8 +282,11 @@ pub fn advection_substeps(geo: &Geometry, un: &[f64], dt: f64) -> usize {
 }
 
 /// One conservative (flux-form) upwind step for a column quantity `q` (per
-/// m²): what leaves one cell enters its neighbour, so Σ q·A is exact.
-pub fn advect_flux_form(geo: &Geometry, un: &[f64], q: &mut [f64], dt: f64) {
+/// m²): what leaves one cell enters its neighbour, so Σ q·A is exact. `open`
+/// is the part of a column at sea level that lies above each cell's ground:
+/// only what is above the higher of two cells gets across, and the rest is
+/// held back at the foot of the slope.
+pub fn advect_flux_form(geo: &Geometry, un: &[f64], q: &mut [f64], open: &[f64], dt: f64) {
     let old = q.to_vec();
     fill(q, |i| {
         let mut net = 0.0;
@@ -259,7 +294,8 @@ pub fn advect_flux_form(geo: &Geometry, un: &[f64], q: &mut [f64], dt: f64) {
             let j = geo.neighbour[e];
             let u = un[e];
             // Outflow carries this cell's value, inflow the neighbour's.
-            net -= if u > 0.0 { u * old[i] } else { u * old[j] } * geo.edge_length[e];
+            let (from, to) = if u > 0.0 { (i, j) } else { (j, i) };
+            net -= u * old[from] * (open[to] / open[from]).min(1.0) * geo.edge_length[e];
         }
         old[i] + net * dt / geo.area[i]
     });
@@ -368,8 +404,9 @@ mod tests {
         let before = x_centroid(&q);
         let dt = 3600.0;
         let sub = advection_substeps(&geo, &un, dt);
+        let flat = vec![1.0; q.len()];
         for _ in 0..(24 * sub) {
-            advect_flux_form(&geo, &un, &mut q, dt / sub as f64);
+            advect_flux_form(&geo, &un, &mut q, &flat, dt / sub as f64);
         }
         let m1: f64 = q.iter().zip(&geo.area).map(|(q, a)| q * a).sum();
         assert!(((m1 - m0) / m0).abs() < 1e-12);

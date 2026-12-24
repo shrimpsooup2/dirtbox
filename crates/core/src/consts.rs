@@ -60,6 +60,11 @@ pub const FREEZING_SEA: f64 = 271.35;
 /// Density of ice, kg m⁻³.
 pub const ICE_DENSITY: f64 = 917.0;
 
+/// Density of fresh water, kg m⁻³.
+pub const FRESH_WATER_DENSITY: f64 = 1_000.0;
+/// Specific heat of fresh water, J kg⁻¹ K⁻¹.
+pub const CP_FRESH_WATER: f64 = 4_186.0;
+
 /// Density of sea water, kg m⁻³.
 pub const SEA_WATER_DENSITY: f64 = 1_025.0;
 

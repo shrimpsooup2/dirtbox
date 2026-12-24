@@ -553,10 +553,10 @@ impl Vegetation {
             } else {
                 c.temperature[i]
             };
-            let wet = if ocean || c.lake[i] {
+            let wet = if ocean {
                 1.0
             } else {
-                let w = (c.soil[i] / c.params.soil_capacity).clamp(0.0, 1.0);
+                let w = c.land.ground_wetness(i);
                 if temp < 271.15 { 0.1 * w } else { w }
             };
             let evap = if ocean { 0.0 } else { c.evaporation[i] };

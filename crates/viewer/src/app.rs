@@ -1964,7 +1964,7 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
         } else {
             "Ocean"
         }
-    } else if c.lake[i] {
+    } else if c.land.lake_share[i] > 0.5 {
         "Lake"
     } else if c.snow[i] > 100.0 {
         "Snow-covered land"
@@ -2028,13 +2028,13 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                 row(
                     ui,
                     "Soil water",
-                    format!("{:.0}%", c.soil[i] / c.params.soil_capacity * 100.0),
+                    format!("{:.0}%", c.land.soil_wetness(i) * 100.0),
                 );
-                if c.river_flow[i] > 1.0 {
+                if c.land.discharge[i] > 1.0 {
                     row(
                         ui,
                         "River",
-                        format!("{} m³/s", overlay::group(c.river_flow[i] as f32)),
+                        format!("{} m³/s", overlay::group(c.land.discharge[i] as f32)),
                     );
                 }
             }

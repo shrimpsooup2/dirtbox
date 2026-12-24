@@ -10,7 +10,7 @@
 //! 3. **Diffusion** of heat by weather eddies (implicit, conjugate
 //!    gradients) and by ocean currents (between ocean cells).
 //! 4. **Phase changes**: sea ice forming and melting, snowmelt.
-//! 5. **Hydrology**: soil water, runoff, rivers and lakes (once per planet day).
+//! 5. **Hydrology**: soils, groundwater, wetlands, rivers and lakes ([`land`]).
 //!
 //! Everything is in SI units. Water is conserved exactly, including an ocean
 //! reservoir; transport conserves energy.
@@ -19,6 +19,7 @@
 // clearest way to write that.
 #![allow(clippy::needless_range_loop)]
 
+pub mod land;
 pub mod physics;
 pub mod stats;
 pub mod transport;
@@ -26,8 +27,9 @@ pub mod wind;
 
 use dirtbox_core::Vec3;
 use dirtbox_core::consts::{
-    CP_AIR, CP_SEA_WATER, EARTH_GRAVITY, EARTH_ROTATION_RATE, FREEZING_FRESH, FREEZING_SEA,
-    ICE_DENSITY, LATENT_FUSION, LATENT_VAPORISATION, R_AIR, SEA_WATER_DENSITY,
+    CP_AIR, CP_FRESH_WATER, CP_SEA_WATER, EARTH_GRAVITY, EARTH_ROTATION_RATE, FREEZING_FRESH,
+    FREEZING_SEA, FRESH_WATER_DENSITY, ICE_DENSITY, LATENT_FUSION, LATENT_VAPORISATION, R_AIR,
+    SEA_WATER_DENSITY,
 };
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_planet::{
@@ -35,6 +37,7 @@ use dirtbox_planet::{
 };
 
 pub use dirtbox_planet::Drainage;
+pub use land::LandWater;
 pub use stats::{ClimateZone, MonthlyStats, YearSummary};
 pub use wind::CirculationSummary;
 
@@ -47,8 +50,15 @@ const ALBEDO_VEGETATION: f64 = 0.14;
 /// How often the circulation is recomputed, planet s.
 const WIND_INTERVAL: f64 = 6.0 * 3600.0;
 
-/// Distance over which condensation heating spreads, m.
+/// Distance over which condensation heating spreads at 45° on Earth, m. It
+/// goes as the Rossby radius: spin holds warm air in place, and near the
+/// equator, where it hardly does, heat spreads up to `LATENT_REACH`.
 const LATENT_LENGTH: f64 = 300e3;
+const LATENT_REACH: f64 = 1500e3;
+/// Speed of the passing gusts that the mean winds leave out, m s⁻¹.
+const GUSTS: f64 = 5.0;
+/// Deepest layer of a lake that warms and cools with the air, m.
+const LAKE_MIXED_LAYER: f64 = 15.0;
 /// Time that heat stays aloft before weather brings it down, s.
 const ALOFT_TIME: f64 = 5.0 * 86_400.0;
 
@@ -87,8 +97,6 @@ pub struct ClimateParams {
     pub ice_conductivity: f64,
     /// Sea ice thicker than this covers the water (switches the surface), m.
     pub ice_cover_thickness: f64,
-    /// Water the soil can hold before it runs off, kg m⁻².
-    pub soil_capacity: f64,
     /// Snow beyond this flows away as glacier ice, kg m⁻².
     pub max_snow: f64,
     /// Bulk transfer coefficient for evaporation.
@@ -126,7 +134,6 @@ impl Default for ClimateParams {
             albedo_cloud: 0.33,
             ice_conductivity: 2.0,
             ice_cover_thickness: 0.3,
-            soil_capacity: 150.0,
             max_snow: 20_000.0,
             evaporation_coefficient: 1.3e-3,
             rain_humidity: 0.85,
@@ -148,8 +155,8 @@ const EARTH_AREA: f64 = 5.1e14;
 /// Weathering of a whole Earth over what its land would do if rain and
 /// erosion were spread evenly. Most land is too dry or too flat to weather
 /// much, and wet mountains do most of the work. Mean of six simulated Earths
-/// (0.2–0.65).
-const PATCHINESS: f64 = 0.53;
+/// (0.11–0.32).
+const PATCHINESS: f64 = 0.235;
 
 /// Inputs for one climate step.
 pub struct StepInputs<'a> {
@@ -211,10 +218,8 @@ pub struct Climate {
     pub sea_ice: Vec<f64>,
     /// Snow (water equivalent), kg m⁻².
     pub snow: Vec<f64>,
-    /// Soil water, kg m⁻².
-    pub soil: Vec<f64>,
-    /// Lake on this cell (from the last routing).
-    pub lake: Vec<bool>,
+    /// Water on and under the land: soils, groundwater, rivers and lakes.
+    pub land: LandWater,
 
     // Diagnostics from the last step.
     pub wind: Vec<Vec3>,
@@ -228,25 +233,18 @@ pub struct Climate {
     pub precipitation: Vec<f64>,
     /// Evaporation rate, kg m⁻² s⁻¹.
     pub evaporation: Vec<f64>,
-    /// River discharge leaving each cell, m³ s⁻¹ (updated once per planet day).
-    pub river_flow: Vec<f64>,
     /// Leaf area index of the vegetation on each cell (m² of leaves per m²),
     /// set by the producers. Plants darken the land and pump soil water into
     /// the air.
     pub canopy: Vec<f64>,
     pub circulation: CirculationSummary,
     orographic: Vec<f64>,
+    storminess: Vec<f64>,
     time_since_wind: f64,
 
     pub stats: MonthlyStats,
     drainage: Drainage,
-    /// Runoff accumulated since the last routing, kg m⁻².
-    runoff_since_routing: Vec<f64>,
     time_since_routing: f64,
-    /// Runoff of about the last year, kg m⁻², fading with age, and the
-    /// planet time it stands for, s.
-    yearly_runoff: Vec<f64>,
-    yearly_time: f64,
     /// Water in the ocean relative to the start, kg. Lets the water budget
     /// close exactly.
     ocean_water: f64,
@@ -305,26 +303,17 @@ impl Climate {
             .iter()
             .map(|&t| 0.6 * saturated_column_water(t, g))
             .collect();
-        let soil = grid
-            .cells()
-            .map(|c| {
-                if terrain.is_ocean(c) {
-                    0.0
-                } else {
-                    0.5 * params.soil_capacity
-                }
-            })
-            .collect();
+        let geo = Geometry::new(grid, radius);
+        let drainage = Drainage::build(grid, terrain);
         Self {
-            geo: Geometry::new(grid, radius),
+            land: LandWater::new(grid, &geo, terrain, &drainage),
+            geo,
             radius,
             temperature,
             vapour,
             aloft: vec![0.0; n],
             sea_ice,
             snow,
-            soil,
-            lake: vec![false; n],
             wind: vec![Vec3::ZERO; n],
             ascent: vec![0.0; n],
             insolation: vec![0.0; n],
@@ -333,17 +322,14 @@ impl Climate {
             olr: vec![0.0; n],
             precipitation: vec![0.0; n],
             evaporation: vec![0.0; n],
-            river_flow: vec![0.0; n],
             canopy: vec![0.0; n],
             circulation: CirculationSummary::default(),
             orographic: Vec::new(),
+            storminess: vec![1.0; n],
             time_since_wind: 0.0,
             stats: MonthlyStats::new(n),
-            drainage: Drainage::build(grid, terrain),
-            runoff_since_routing: vec![0.0; n],
+            drainage,
             time_since_routing: 0.0,
-            yearly_runoff: vec![0.0; n],
-            yearly_time: 0.0,
             ocean_water: 0.0,
             params,
         }
@@ -363,20 +349,15 @@ impl Climate {
         self.geo.area[cell as usize]
     }
 
-    /// Total water in the system, kg (vapour, snow, soil, ice and the ocean
-    /// reservoir's change). Constant except for player edits.
+    /// Total water in the system, kg (vapour, snow, ice, land water and the
+    /// ocean reservoir's change). Constant except for player edits.
     pub fn total_water(&self) -> f64 {
         let cells: f64 = (0..self.temperature.len())
             .map(|i| {
-                (self.vapour[i]
-                    + self.snow[i]
-                    + self.soil[i]
-                    + self.sea_ice[i] * ICE_DENSITY
-                    + self.runoff_since_routing[i])
-                    * self.geo.area[i]
+                (self.vapour[i] + self.snow[i] + self.sea_ice[i] * ICE_DENSITY) * self.geo.area[i]
             })
             .sum();
-        cells + self.ocean_water
+        cells + self.land.total(&self.geo) + self.ocean_water
     }
 
     pub fn is_ice_covered(&self, cell: CellId) -> bool {
@@ -397,7 +378,11 @@ impl Climate {
                         ocean
                     }
                 } else {
-                    p.land_heat_capacity + bl
+                    // A cell dotted with lakes warms and cools more slowly.
+                    let depth = self.land.lake_depth(&self.geo, i).min(LAKE_MIXED_LAYER);
+                    p.land_heat_capacity
+                        + self.land.lake_share[i] * depth * FRESH_WATER_DENSITY * CP_FRESH_WATER
+                        + bl
                 }
             })
             .collect()
@@ -465,6 +450,14 @@ impl Climate {
         self.time_since_wind += dt;
         if self.time_since_wind >= WIND_INTERVAL || self.orographic.len() != n {
             self.time_since_wind = 0.0;
+            // Vapour near the ground, as the heat it would release per kg of
+            // air: q = W·g / (0.35·p) (see `saturated_column_water`).
+            let moist_heat: Vec<f64> = (0..n)
+                .map(|i| {
+                    let share = (self.vapour[i] * g / (0.35 * pressure.max(1.0))).min(1.0);
+                    theta[i] + share * LATENT_VAPORISATION / CP_AIR
+                })
+                .collect();
             let (field, circulation) = wind::compute(&wind::CirculationInputs {
                 grid,
                 geometry: &self.geo,
@@ -474,12 +467,14 @@ impl Climate {
                 sun_direction: sun.direction,
                 obliquity: planet.orbit.obliquity,
                 theta: &theta,
+                moist_heat: &moist_heat,
                 land_height: &land_height,
                 speed_scale: p.wind_speed_scale,
             });
             self.wind = field.wind;
             self.ascent = field.ascent;
             self.orographic = field.orographic;
+            self.storminess = field.storminess;
             self.circulation = circulation;
         }
         let orographic = self.orographic.clone();
@@ -503,21 +498,19 @@ impl Climate {
             let cloud_albedo = p.albedo_cloud + 0.2 * convective;
             self.cloud[i] = cloud;
 
-            let is_lake = !ocean[i] && self.lake[i];
+            let leaves = self.canopy.get(i).copied().unwrap_or(0.0);
             let ice_cover = ocean[i] && self.sea_ice[i] >= ice_capacity;
             let surface_albedo = if ocean[i] {
                 let f = (self.sea_ice[i] / ice_capacity).clamp(0.0, 1.0);
                 p.albedo_ocean + f * (albedo_sea_ice - p.albedo_ocean)
-            } else if is_lake {
-                p.albedo_ocean
             } else {
-                let wet = (self.soil[i] / p.soil_capacity).clamp(0.0, 1.0);
+                let wet = self.land.surface_wetness(i);
                 let bare = p.albedo_land_dry + wet * (p.albedo_land_wet - p.albedo_land_dry);
-                let leaves = self.canopy.get(i).copied().unwrap_or(0.0);
                 let cover = 1.0 - (-0.5 * leaves).exp();
                 let ground = bare + cover * (ALBEDO_VEGETATION - bare);
                 // Snow on the ground shows less through a canopy.
                 let snow_cover = (self.snow[i] / 50.0).clamp(0.0, 1.0) * (1.0 - 0.6 * cover);
+                let ground = ground + self.land.lake_share[i] * (p.albedo_ocean - ground);
                 ground + snow_cover * (albedo_snow - ground)
             };
             let albedo = rayleigh
@@ -528,7 +521,8 @@ impl Climate {
             let tau = optical_depth(atm, self.vapour[i], cloud);
 
             // Evaporation and sublimation (kg m⁻² s⁻¹), limited by supply.
-            let speed = self.wind[i].length().max(5.0);
+            // Gusts dry the ground even where the mean wind is still.
+            let speed = self.wind[i].length().hypot(GUSTS);
             let rho_air = pressure / (R_AIR * t);
             let potential = rho_air
                 * p.evaporation_coefficient
@@ -537,6 +531,8 @@ impl Climate {
                 * (1.0 - rh).max(0.0);
             // What evaporates at the present temperature, its latent heat, and
             // the most there is to evaporate.
+            let mut drying = land::Drying::default();
+            let snowy = self.snow[i] > 1.0;
             let (wanted, latent, supply) = if ocean[i] {
                 if ice_cover {
                     let ice = self.sea_ice[i] * ICE_DENSITY / dt;
@@ -544,19 +540,14 @@ impl Climate {
                 } else {
                     (potential, LATENT_VAPORISATION, f64::INFINITY)
                 }
-            } else if is_lake {
-                (potential, LATENT_VAPORISATION, f64::INFINITY)
-            } else if self.snow[i] > 1.0 {
+            } else if snowy {
                 let snow = self.snow[i] / dt;
                 (0.3 * potential, LATENT_VAPORISATION + LATENT_FUSION, snow)
             } else {
-                // Roots draw water from deeper down: transpiration keeps
-                // going as the topsoil dries.
-                let leaves = self.canopy.get(i).copied().unwrap_or(0.0);
-                let access =
-                    ((self.soil[i] / p.soil_capacity) * (1.0 + 0.5 * leaves)).clamp(0.0, 1.0);
-                let soil = self.soil[i] / dt;
-                (potential * access, LATENT_VAPORISATION, soil)
+                drying = self.land.drying(&self.geo, i, potential, leaves, dt);
+                let wanted = drying.total();
+                let supply = wanted * self.land.supply(i, &drying, dt).min(1e6);
+                (wanted, LATENT_VAPORISATION, supply)
             };
 
             // Implicit energy balance with linearised outgoing radiation (and
@@ -590,12 +581,17 @@ impl Climate {
             }
             if ice_cover {
                 self.sea_ice[i] -= rate * dt / ICE_DENSITY;
-            } else if ocean[i] || is_lake {
+            } else if ocean[i] {
                 self.ocean_water -= rate * dt * self.geo.area[i];
-            } else if self.snow[i] > 1.0 {
+            } else if snowy {
                 self.snow[i] -= rate * dt;
-            } else {
-                self.soil[i] -= rate * dt;
+            } else if wanted > 0.0 {
+                self.land.dry(&self.geo, i, &drying, rate / wanted, dt);
+            }
+            if !ocean[i] {
+                let open_water = potential * (1.0 + saturation_growth(t) * (new_t - t)).max(0.0);
+                self.land
+                    .note_lake_loss(i, open_water - self.precipitation[i], dt);
             }
             self.vapour[i] += rate * dt;
             self.evaporation[i] = rate;
@@ -625,13 +621,21 @@ impl Climate {
             .map(|i| capacity[i] * self.geo.area[i] * theta[i])
             .sum();
         let mut rain_mass = vec![0.0; n];
+        // Rain and meltwater reaching the ground, kg m⁻².
+        let mut landing = vec![0.0; n];
+        // Vapour hugs the ground, thinning out over ~2 km as the air cools with
+        // height: high ground stands above most of it.
+        let open: Vec<f64> = land_height
+            .iter()
+            .map(|h| (-saturation_growth(280.0) * lapse * h).exp())
+            .collect();
         let mut latent_added = 0.0;
         // Latent heat released by condensation, J, spread out after transport.
         let mut latent_heat = vec![0.0; n];
         let rain_keep = 1.0 - (-sub_dt / p.rain_timescale).exp();
         let drizzle_keep = 1.0 - (-sub_dt / p.background_rain_timescale).exp();
         for _ in 0..substeps {
-            transport::advect_flux_form(&self.geo, &un, &mut self.vapour, sub_dt);
+            transport::advect_flux_form(&self.geo, &un, &mut self.vapour, &open, sub_dt);
             transport::advect_advective_form(&self.geo, &un, &mut theta, &coupling, sub_dt);
             for i in 0..n {
                 let t = theta[i] - lapse * land_height[i];
@@ -663,24 +667,29 @@ impl Climate {
                             heat -= condensed * LATENT_FUSION;
                         }
                     }
-                } else if self.lake[i] && !snowing {
-                    self.ocean_water += condensed * self.geo.area[i];
                 } else if snowing {
                     self.snow[i] += condensed;
                 } else {
-                    self.soil[i] += condensed;
+                    landing[i] += condensed;
                 }
                 latent_heat[i] += heat * self.geo.area[i];
             }
         }
         // Condensation heats the air aloft, which spreads it over hundreds of
-        // kilometres before it reaches the surface. Smooth the released heat
-        // over a fixed length (conservatively). It warms the whole column of
+        // kilometres before it reaches the surface (conservatively). It warms the whole column of
         // air, which passes it down over days: put on the thin skin of the
         // land at once, one day's storm would bake it and the next freeze it.
         let mut latent_per_area: Vec<f64> =
             (0..n).map(|i| latent_heat[i] / self.geo.area[i]).collect();
-        transport::smooth(&self.geo, &mut latent_per_area, LATENT_LENGTH);
+        let spin = planet.rotation_rate().abs() / EARTH_ROTATION_RATE;
+        let reach: Vec<f64> = grid
+            .cells()
+            .map(|c| {
+                let held = spin * grid.latitude(c).sin().abs() * std::f64::consts::SQRT_2;
+                (LATENT_LENGTH / held.max(1e-6)).min(LATENT_REACH)
+            })
+            .collect();
+        transport::smooth_by(&self.geo, &mut latent_per_area, &reach);
         let come_down = 1.0 - (-dt / ALOFT_TIME).exp();
         for i in 0..n {
             let heat = (self.aloft[i] + latent_per_area[i]) * come_down;
@@ -711,14 +720,12 @@ impl Climate {
         report.diffusion_iterations =
             transport::diffuse_implicit(&self.geo, &mut theta, &capacity, k_atm, dt);
         // Weather eddies mix moisture as well as heat (conservatively).
-        let unit = vec![1.0; n];
-        transport::diffuse_implicit(
-            &self.geo,
-            &mut self.vapour,
-            &unit,
-            p.atmosphere_diffusivity * rotation_factor,
-            dt,
-        );
+        let stirring: Vec<f64> = self
+            .storminess
+            .iter()
+            .map(|s| s * p.atmosphere_diffusivity * rotation_factor)
+            .collect();
+        transport::mix_columns(&self.geo, &mut self.vapour, &open, &stirring, dt);
         for i in 0..n {
             self.temperature[i] = theta[i] - lapse * land_height[i];
         }
@@ -727,33 +734,29 @@ impl Climate {
         self.ocean_transport(grid, terrain, dt);
 
         // --- Phase changes ---------------------------------------------------
-        self.phase_changes(terrain, &capacity);
+        self.phase_changes(terrain, &capacity, &mut landing);
 
-        // --- Soil, runoff, rivers -------------------------------------------
-        let fade = (-dt / planet.year_seconds()).exp();
-        self.yearly_time = self.yearly_time * fade + dt;
+        // --- Soils, groundwater, rivers and lakes ----------------------------
+        self.land.begin(dt, planet.year_seconds());
         for i in 0..n {
-            self.yearly_runoff[i] *= fade;
             if ocean[i] {
                 continue;
             }
-            let mut off = 0.0;
-            if self.soil[i] > p.soil_capacity {
-                off += self.soil[i] - p.soil_capacity;
-                self.soil[i] = p.soil_capacity;
-            }
+            let leaves = self.canopy.get(i).copied().unwrap_or(0.0);
+            self.land.soak(&self.geo, i, landing[i], leaves, dt);
             if self.snow[i] > p.max_snow {
                 // Glaciers flow downhill and calve into the sea.
-                off += self.snow[i] - p.max_snow;
+                self.land.run_off(i, self.snow[i] - p.max_snow, dt);
                 self.snow[i] = p.max_snow;
             }
-            self.runoff_since_routing[i] += off;
-            self.yearly_runoff[i] += off;
         }
         self.time_since_routing += dt;
         let routing_interval = planet.calendar().day_length.min(86_400.0);
         if self.time_since_routing >= routing_interval {
-            self.route_rivers(grid, terrain, &open_water_evaporation(self, pressure));
+            self.ocean_water +=
+                self.land
+                    .route(&self.geo, terrain, &self.drainage, self.time_since_routing);
+            self.time_since_routing = 0.0;
         }
 
         // --- Statistics -------------------------------------------------------
@@ -842,7 +845,7 @@ impl Climate {
         }
     }
 
-    fn phase_changes(&mut self, terrain: &Terrain, capacity: &[f64]) {
+    fn phase_changes(&mut self, terrain: &Terrain, capacity: &[f64], landing: &mut [f64]) {
         let p = &self.params;
         let ocean = terrain.ocean_mask();
         let c_ml = SEA_WATER_DENSITY * CP_SEA_WATER * p.ocean_mixed_layer;
@@ -886,51 +889,15 @@ impl Climate {
                 let energy = capacity[i] * (self.temperature[i] - FREEZING_FRESH);
                 let melt = (energy / LATENT_FUSION).min(self.snow[i]);
                 self.snow[i] -= melt;
-                self.soil[i] += melt;
+                landing[i] += melt;
                 self.temperature[i] -= melt * LATENT_FUSION / capacity[i];
             }
         }
     }
 
-    fn route_rivers(
-        &mut self,
-        grid: &GeodesicGrid,
-        terrain: &Terrain,
-        open_water_evaporation: &[f64],
-    ) {
-        let interval = self.time_since_routing;
-        let rates: Vec<f64> = self
-            .runoff_since_routing
-            .iter()
-            .map(|r| r / interval)
-            .collect();
-        let flow = self.drainage.accumulate(&rates, &self.geo.area);
-        for c in grid.cells() {
-            let i = c as usize;
-            // Runoff reaches the sea within the routing interval.
-            self.ocean_water += self.runoff_since_routing[i] * self.geo.area[i];
-            self.runoff_since_routing[i] = 0.0;
-            self.river_flow[i] = if terrain.is_ocean(c) {
-                0.0
-            } else {
-                flow[i] / 1000.0
-            };
-            // A basin holds a lake if its inflow can keep up with evaporation.
-            let inflow = flow[i] - rates[i] * self.geo.area[i];
-            self.lake[i] = !terrain.is_ocean(c)
-                && self.drainage.basin_depth[i] > 1.0
-                && inflow > open_water_evaporation[i] * self.geo.area[i];
-        }
-        self.time_since_routing = 0.0;
-    }
-
     /// Mean runoff of about the last year, kg m⁻² s⁻¹.
     pub fn annual_runoff(&self, cell: CellId) -> f64 {
-        if self.yearly_time > 0.0 {
-            self.yearly_runoff[cell as usize] / self.yearly_time
-        } else {
-            0.0
-        }
+        self.land.annual_runoff(cell as usize)
     }
 
     /// How fast silicate rock takes CO₂ from the air, relative to Earth today
@@ -1025,16 +992,9 @@ impl Climate {
             let area = self.geo.area[i];
             self.temperature[i] -= lapse * (land_height(terrain, c) - land_height(before, c));
             let now_ocean = terrain.is_ocean(c);
-            if now_ocean {
-                self.yearly_runoff[i] = 0.0;
-            }
             if now_ocean && !was_ocean[i] {
-                self.ocean_water +=
-                    (self.soil[i] + self.snow[i] + self.runoff_since_routing[i]) * area;
-                self.soil[i] = 0.0;
+                self.ocean_water += self.snow[i] * area;
                 self.snow[i] = 0.0;
-                self.runoff_since_routing[i] = 0.0;
-                self.lake[i] = false;
                 self.temperature[i] = self.temperature[i].max(FREEZING_SEA);
             } else if !now_ocean && was_ocean[i] {
                 self.snow[i] += self.sea_ice[i] * ICE_DENSITY;
@@ -1060,22 +1020,10 @@ impl Climate {
             }
         }
         self.drainage = Drainage::build(grid, terrain);
+        self.ocean_water +=
+            self.land
+                .terrain_changed(grid, &self.geo, was_ocean, terrain, &self.drainage);
     }
-}
-
-/// Open-water evaporation rate per cell (kg m⁻² s⁻¹) at current conditions,
-/// used to decide whether basins can hold lakes.
-fn open_water_evaporation(c: &Climate, pressure: f64) -> Vec<f64> {
-    (0..c.temperature.len())
-        .map(|i| {
-            let t = c.temperature[i];
-            let rho = pressure / (R_AIR * t);
-            rho * c.params.evaporation_coefficient
-                * c.wind[i].length().max(3.0)
-                * saturation_specific_humidity(t, pressure)
-                * 0.3
-        })
-        .collect()
 }
 
 /// A rough annual-mean temperature per cell from local radiative balance
@@ -1185,8 +1133,19 @@ pub fn spin_up(
             }
         })
         .collect();
-    let coarse_terrain =
+    let mut coarse_terrain =
         Terrain::from_elevation(&coarse_grid, coarse_elevation, terrain.sea_level());
+    // Its soils and hills follow the erosion of the land it stands for.
+    let mut eroded = vec![(0.0, 0.0); coarse_grid.cell_count()];
+    for c in grid.cells().filter(|&c| !terrain.is_ocean(c)) {
+        let e = &mut eroded[owner[c as usize] as usize];
+        *e = (e.0 + terrain.erosion[c as usize], e.1 + 1.0);
+    }
+    for (e, (sum, count)) in coarse_terrain.erosion.iter_mut().zip(eroded) {
+        if count > 0.0 {
+            *e = sum / count;
+        }
+    }
     let mut coarse = Climate::new(&coarse_grid, planet, &coarse_terrain, params, frozen);
 
     let dt = planet.calendar().day_length.min(86_400.0);
@@ -1244,22 +1203,20 @@ pub fn spin_up(
             };
         } else {
             fine.snow[i] = if coarse_ocean { 0.0 } else { coarse.snow[ki] };
-            fine.soil[i] = if coarse_ocean {
-                0.5 * fine.params.soil_capacity
-            } else {
-                coarse.soil[ki]
-            };
         }
         fine.wind[i] = coarse.wind[ki];
         fine.cloud[i] = coarse.cloud[ki];
         fine.precipitation[i] = coarse.precipitation[ki];
-        fine.yearly_runoff[i] = if fine_ocean {
-            0.0
-        } else {
-            coarse.yearly_runoff[ki]
-        };
+        // Life looks at these before the first step.
+        fine.evaporation[i] = coarse.evaporation[ki];
+        fine.insolation[i] = coarse.insolation[ki];
+        fine.albedo[i] = coarse.albedo[ki];
     }
-    fine.yearly_time = coarse.yearly_time;
+    fine.land.copy_from(&coarse.land, |i| {
+        let k = owner[i];
+        (!terrain.is_ocean(i as CellId) && !coarse_terrain.is_ocean(k)).then_some(k as usize)
+    });
+    fine.land.fill_lakes(&fine.geo, terrain, &fine.drainage);
     // Carry the last simulated year over too, so yearly statistics and
     // climate zones are available from the start.
     if let Some(year) = &coarse.stats.last_year {
@@ -1297,9 +1254,12 @@ pub fn spin_up(
 impl Climate {
     /// Rebuilds the physical geometry for a new planet radius. Per-area
     /// quantities (temperature, water columns) are kept.
-    pub fn set_radius(&mut self, grid: &GeodesicGrid, radius: f64) {
+    pub fn set_radius(&mut self, grid: &GeodesicGrid, terrain: &Terrain, radius: f64) {
+        let growth = (radius / self.radius).powi(2);
         self.radius = radius;
         self.geo = Geometry::new(grid, radius);
+        self.land
+            .resize(grid, &self.geo, terrain, &self.drainage, growth);
     }
 }
 

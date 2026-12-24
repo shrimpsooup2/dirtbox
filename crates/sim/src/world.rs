@@ -179,6 +179,16 @@ impl WorldState {
             h.write_f64(self.climate.aloft[i]);
             h.write_f64(self.climate.sea_ice[i]);
             h.write_f64(self.climate.snow[i]);
+            let land = &self.climate.land;
+            for store in [
+                &land.topsoil,
+                &land.subsoil,
+                &land.water_table,
+                &land.channel,
+                &land.lake,
+            ] {
+                h.write_f64(store[i]);
+            }
         }
         h.write_f64(self.planet.atmosphere.o2);
         h.write_f64(self.planet.atmosphere.ch4);
@@ -611,9 +621,11 @@ impl World {
     pub fn set_planet(&mut self, planet: PlanetParams) -> Result<(), String> {
         planet.validate()?;
         if planet.body.radius() != self.state.planet.body.radius() {
-            self.state
-                .climate
-                .set_radius(&self.state.grid, planet.body.radius());
+            self.state.climate.set_radius(
+                &self.state.grid,
+                &self.state.terrain,
+                planet.body.radius(),
+            );
         }
         if let Some(g) = &mut self.state.geology {
             g.set_planet(&self.state.grid, &self.state.planet, &planet);

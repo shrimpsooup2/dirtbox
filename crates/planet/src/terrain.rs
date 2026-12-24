@@ -117,6 +117,7 @@ impl Terrain {
             erosion: vec![EARTH_EROSION; grid.cell_count()],
         };
         terrain.recompute_ocean(grid);
+        terrain.erode_by_slope(grid);
         for c in grid.cells() {
             if terrain.ocean[c as usize] {
                 let p = grid.position(c) * (f * 1.8);
@@ -159,6 +160,55 @@ impl Terrain {
     /// Height above sea level (negative = depth below it), m.
     pub fn height_above_sea(&self, cell: CellId) -> f64 {
         self.elevation[cell as usize] - self.sea_level
+    }
+
+    /// Sets erosion for a landscape without a geological history: rivers cut
+    /// with the square of their slope, and all land together loses as much as
+    /// Earth's.
+    fn erode_by_slope(&mut self, grid: &GeodesicGrid) {
+        let steepness: Vec<f64> = grid
+            .cells()
+            .map(|c| {
+                let i = c as usize;
+                if self.ocean[i] {
+                    return 0.0;
+                }
+                grid.neighbour_range(c)
+                    .map(|k| {
+                        let below = self.elevation[grid.neighbour_ids()[k] as usize];
+                        let drop = self.elevation[i] - below.max(self.sea_level);
+                        (drop / grid.centre_distances()[k]).max(0.0).powi(2)
+                    })
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        let (mut sum, mut land) = (0.0, 0.0);
+        for c in grid.cells().filter(|&c| !self.ocean[c as usize]) {
+            sum += steepness[c as usize] * grid.area(c);
+            land += grid.area(c);
+        }
+        if sum > 0.0 {
+            for (e, s) in self.erosion.iter_mut().zip(&steepness) {
+                *e = EARTH_EROSION * s * land / sum;
+            }
+        }
+    }
+
+    /// Height of a cell's hills over its valleys within 10 km, m. Rivers cut
+    /// steep country faster, so the pace of erosion tells the relief, up to the
+    /// ~1,500 m at which slopes fail (Montgomery & Brandon 2002).
+    pub fn local_relief(&self, cell: usize) -> f64 {
+        const PACE: f64 = 2.5e-7; // m per year, per m of relief
+        const FAILURE: f64 = 1_500.0;
+        // Even floodplains have banks and levees.
+        const FLATTEST: f64 = 5.0;
+        // E = K·R / (1 − (R/R_c)²), solved for R.
+        let e = self.erosion[cell].max(0.0) / PACE;
+        if e <= FLATTEST {
+            return FLATTEST;
+        }
+        let x = 2.0 * e / FAILURE;
+        FAILURE * ((1.0 + x * x).sqrt() - 1.0) / x
     }
 
     /// Fresh minerals that weathering frees at a cell, relative to average

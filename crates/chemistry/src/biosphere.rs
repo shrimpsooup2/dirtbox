@@ -557,10 +557,11 @@ impl Biosphere {
             .cells()
             .map(|cell| {
                 let i = cell as usize;
-                if env.terrain.is_ocean(cell) || c.lake[i] {
+                if env.terrain.is_ocean(cell) {
                     1.0
                 } else {
-                    let w = (c.soil[i] / c.params.soil_capacity).clamp(0.0, 1.0);
+                    let open = c.land.lake_share[i];
+                    let w = open + (1.0 - open) * c.land.ground_wetness(i);
                     if c.temperature[i] < 271.15 {
                         w * 0.05
                     } else {

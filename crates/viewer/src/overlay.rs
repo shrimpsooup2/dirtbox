@@ -456,7 +456,7 @@ impl Overlay {
                             c.snow[i] / 1000.0
                         }
                     }
-                    Overlay::Rivers => c.river_flow[i],
+                    Overlay::Rivers => c.land.discharge[i],
                     Overlay::Sunlight => c.insolation[i],
                     Overlay::Latitude => grid.latitude(cell).to_degrees(),
                     Overlay::CellArea => grid.area(cell) * radius_km * radius_km,
@@ -1084,10 +1084,8 @@ fn satellite(state: &WorldState, i: usize) -> Rgb {
             let water = lerp(hex(0x2f6d8f), hex(0x0b2340), depth.sqrt());
             lerp(water, hex(0x2e7d5b), life * 0.7)
         }
-    } else if c.lake[i] {
-        hex(0x2f6d8f)
     } else {
-        let wet = (c.soil[i] / c.params.soil_capacity).clamp(0.0, 1.0) as f32;
+        let wet = c.land.ground_wetness(i) as f32;
         let height = (t.height_above_sea(cell) / 5000.0).clamp(0.0, 1.0) as f32;
         let ground = lerp(hex(0xc8aa78), hex(0x6e5b48), wet);
         let ground = lerp(ground, hex(0x8c8782), height);
@@ -1107,8 +1105,9 @@ fn satellite(state: &WorldState, i: usize) -> Rgb {
         let snow = (c.snow[i] / 60.0).clamp(0.0, 1.0) as f32;
         let ground = lerp(ground, hex(0xf2f4f6), snow);
         // Big rivers show as blue threads.
-        let river = log_scale(c.river_flow[i] as f32, 2_000.0, 200_000.0);
-        lerp(ground, hex(0x2f6d8f), river * 0.8)
+        let river = log_scale(c.land.discharge[i] as f32, 2_000.0, 200_000.0);
+        let water = (river * 0.8).max(c.land.lake_share[i] as f32);
+        lerp(ground, hex(0x2f6d8f), water)
     };
     // Only properly cloudy skies show, so storm belts and clear deserts stand out.
     let cloud = c.cloud[i] as f32;
