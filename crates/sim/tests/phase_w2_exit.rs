@@ -90,13 +90,48 @@ fn breathe(w: &mut World) -> Vec<(CellId, Breath)> {
     lakes.into_iter().collect()
 }
 
+/// Methane from the world's marshes, mol a year.
+fn marsh_gas(w: &World) -> f64 {
+    let methane = w.state().life.stats().methane;
+    methane[Habitat::Marsh.index()] + methane[Habitat::Mud.index()]
+}
+
+#[test]
+fn methane_makers_last_in_airless_mud_under_airy_water() {
+    let mut w = earth(8, 3, 3.0);
+    plant(&mut w);
+    run_years(&mut w, 3.0);
+    let early = marsh_gas(&w);
+    run_years(&mut w, 6.0);
+    let late = marsh_gas(&w);
+    eprintln!("marsh gas {early:.2e} mol/yr after 3 years, {late:.2e} after 9");
+    assert!((0.5..2.0).contains(&(late / early)), "{early:e} {late:e}");
+
+    // Where the gas comes from, the mud holds no oxygen to speak of and the
+    // water above it plenty: per m³, weighted by the gas.
+    let s = w.state();
+    let area = &s.climate.geometry().area;
+    let mut sum = [0.0; 3];
+    for c in s.grid.cells() {
+        if s.life.shape(c).marsh > 0.0 {
+            let gas = s.life.methane(c) * area[c as usize];
+            let oxygen = |h, depth: f64| s.life.pool_in(c, h, pool::O2) / depth;
+            sum[0] += gas;
+            sum[1] += gas * oxygen(Habitat::Marsh, 0.15);
+            sum[2] += gas * oxygen(Habitat::Mud, 0.3);
+        }
+    }
+    let (water, mud) = (sum[1] / sum[0], sum[2] / sum[0]);
+    eprintln!("oxygen, mol/m³: {water:.3} in the water, {mud:.3} in the mud");
+    assert!(water > 0.15 && mud < 0.2 * water, "{water} {mud}");
+}
+
 #[test]
 fn wetlands_emit_methane_and_build_peat() {
     let w = green_earth();
     let s = w.state();
-    let methane = s.life.stats().methane;
-    let marshes = methane[Habitat::Marsh.index()];
-    let all: f64 = methane.iter().sum();
+    let marshes = marsh_gas(&w);
+    let all: f64 = s.life.stats().methane.iter().sum();
     let v = s.vegetation.stats();
     let peat = v.peat * 12e-15;
     eprintln!(

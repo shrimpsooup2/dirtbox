@@ -1031,7 +1031,7 @@ impl DirtboxApp {
                     format!("{} Gt C", overlay::significant(gt(st.biomass) as f32)),
                 );
                 if st.biomass > 0.0 {
-                    let [sea, marsh, lake, depths, soil] =
+                    let [sea, marsh, mud, lake, depths, soil] =
                         st.habitat_biomass.map(|b| 100.0 * b / st.biomass);
                     let share = |x: f64| overlay::significant(x as f32);
                     row(
@@ -1042,7 +1042,7 @@ impl DirtboxApp {
                     row(
                         ui,
                         "In marshes / lakes",
-                        format!("{}% / {}%", share(marsh), share(lake + depths)),
+                        format!("{}% / {}%", share(marsh + mud), share(lake + depths)),
                     );
                 }
                 row(
@@ -1072,6 +1072,7 @@ impl DirtboxApp {
                     ),
                 );
                 let methane: f64 = st.methane.iter().sum();
+                let marshes = st.methane[Habitat::Marsh.index()] + st.methane[Habitat::Mud.index()];
                 if methane > 0.0 {
                     row(
                         ui,
@@ -1079,7 +1080,7 @@ impl DirtboxApp {
                         format!(
                             "{} Mt/yr ({:.0}% from marshes)",
                             overlay::significant((methane * 16.0 / 1e12) as f32),
-                            100.0 * st.methane[Habitat::Marsh.index()] / methane
+                            100.0 * marshes / methane
                         ),
                     );
                 }

@@ -90,6 +90,14 @@ const COLD_HEAT_DEATH: f64 = 0.15;
 const DROUGHT_DEATH: f64 = 0.1;
 const OXYGEN_DEATH: f64 = 0.5;
 const TOXIN_DEATH: f64 = 0.4;
+/// Pace at which a fully dormant cell lives, relative to one awake: what keeps
+/// cells alive takes about a thousandth of what growth does (Price & Sowers
+/// 2004). Oxygen and other poisons work through a cell's own metabolism, so
+/// they too harm it that much more slowly.
+const RESTING: f64 = 1.0e-3;
+/// Pores with necks finer than this keep out whatever is bigger, µm (Wright et
+/// al. 1995).
+const FINE_PORES: f64 = 3.0;
 
 /// Hydrothermal fluid temperature at the heart of a vent field, K.
 const VENT_FLUID: f64 = 360.0;
@@ -121,9 +129,8 @@ pub struct CellEnv {
     pub meets: f64,
     /// Light that the water itself takes, as an optical depth.
     pub murk: f64,
-    /// Whether what lives on light here does so in a film on top of mud, so
-    /// that its oxygen goes to the air and not to what lives below.
-    pub film: bool,
+    /// Cells that the finest pores shelter from their hunters, mol C m⁻².
+    pub shelter: f64,
     /// Water temperature (liquid under ice), or ground temperature on land, K.
     pub temperature: f64,
     /// 1 in water; soil moisture on land.
@@ -303,6 +310,9 @@ struct Work {
     fixing: f64,
     activity: f64,
     comfort: f64,
+    /// Pace of life: slower in ice, and the more of the strain that rests.
+    pace: f64,
+    /// Harm from oxygen, 0–1, at that pace.
     stress_o2: f64,
 }
 
@@ -335,10 +345,20 @@ pub fn step_cell(
     for &s in &live {
         let g = genome(s);
         let fit = thermal_fitness(g, env) * salt_fitness(g, env);
-        let stress = env.oxic * oxygen_stress(g, env.oxygen);
-        w[s].comfort = (fit / 0.3).min(1.0);
-        w[s].stress_o2 = stress;
-        w[s].activity = fit * env.wetness * env.pace * (1.0 - stress);
+        let stress = oxygen_stress(g, env.oxygen);
+        let comfort = (fit / 0.3).min(1.0);
+        // The worse the place, the more a strain that can rest does so, which
+        // slows down whatever it does: eating as well as dying. Those out of
+        // the oxygen's reach needn't rest from it.
+        let pace = |stress: f64| {
+            let hardship = 1.0 - comfort * env.wetness * (1.0 - stress);
+            env.pace * RESTING.powf(g.dormancy as f64 * hardship)
+        };
+        let (aired, airless) = (env.oxic * pace(stress), (1.0 - env.oxic) * pace(0.0));
+        w[s].comfort = comfort;
+        w[s].pace = aired + airless;
+        w[s].stress_o2 = aired * stress;
+        w[s].activity = fit * env.wetness * (aired * (1.0 - stress) + airless);
     }
 
     // --- Light, band by band -----------------------------------------------
@@ -555,16 +575,12 @@ pub fn step_cell(
         pools[H2] += x.ferment * (1.0 - Y_FERMENT) * H2_PER_FERMENT - x.methanogen;
         pools[RED] -= x.chemo + x.anoxygenic;
         pools[O2] -= x.aerobic * (1.0 - Y_AEROBIC) + x.chemo * x.chemo_oxic;
-        if in_film(genome(s), env) {
-            out.o2 += x.oxygenic;
-        } else {
-            pools[O2] += x.oxygenic;
-        }
+        pools[O2] += x.oxygenic;
         let fixed_c = x.methanogen * Y_METHANOGEN + x.chemo * y_chemo + x.anoxygenic + x.oxygenic;
         pools[CO2] += (x.ferment + x.aerobic) * 1.0 - x.methanogen * 0.25 - fixed_c
             // heterotrophs: the carbon they assimilated is not respired
             - (x.ferment * Y_FERMENT + x.aerobic * Y_AEROBIC);
-        burn(pools, &mut out, in_film(genome(s), env), x.growth - gained);
+        burn(pools, x.growth - gained);
         out.ch4 += x.methanogen * 0.25;
         out.fixed += fixed_c;
 
@@ -579,6 +595,14 @@ pub fn step_cell(
     // --- Predation --------------------------------------------------------
     let mut eaten = [[0.0; SLOTS]; SLOTS];
     let mut loss = [0.0; SLOTS];
+    // The share of each strain that hunters can get at: the smallest cells fill
+    // the finest pores first.
+    let small = |s: usize| (genome(s).size as f64) < FINE_PORES;
+    let crowd: f64 = live.iter().filter(|&&s| small(s)).map(|&s| bio[s]).sum();
+    let mut open = [1.0; SLOTS];
+    for &s in live.iter().filter(|&&s| small(s)) {
+        open[s] = 1.0 - (env.shelter / crowd).min(1.0);
+    }
     for &i in &live {
         let g = genome(i);
         if !g.has(Module::Phagocytosis) || w[i].activity <= 0.0 {
@@ -587,7 +611,7 @@ pub fn step_cell(
         let prey_total: f64 = live
             .iter()
             .filter(|&&j| j != i)
-            .map(|&j| edibility(g, genome(j)) * meets(g, genome(j), env) * bio[j])
+            .map(|&j| edibility(g, genome(j)) * open[j] * bio[j])
             .sum();
         if prey_total <= 0.0 {
             continue;
@@ -605,15 +629,17 @@ pub fn step_cell(
         for &j in &live {
             if j != i {
                 let prey = genome(j);
-                let share = edibility(g, prey) * meets(g, prey, env) * bio[j] / prey_total;
+                let share = edibility(g, prey) * open[j] * bio[j] / prey_total;
                 eaten[i][j] = intake * share;
                 loss[j] += intake * share;
             }
         }
     }
     for &j in &live {
-        if loss[j] > 0.9 * bio[j] {
-            let f = 0.9 * bio[j] / loss[j];
+        // Guard: some of what can be caught gets away.
+        let most = 0.9 * open[j] * bio[j];
+        if loss[j] > most {
+            let f = most / loss[j];
             for &i in &live {
                 eaten[i][j] *= f;
             }
@@ -629,7 +655,7 @@ pub fn step_cell(
         }
         let gained = total * Y_PHAGO / upkeep(genome(i));
         bio[i] += gained;
-        burn(pools, &mut out, in_film(genome(i), env), total - gained);
+        burn(pools, total - gained);
         release(pools, &mut out, env.sinks, total - gained);
         // Endosymbiosis: now and then, a meal stays on as a partner.
         let p = rates.endosymbiosis * env.geologic_years * (total / bio[i]).min(1.0);
@@ -656,30 +682,22 @@ pub fn step_cell(
     let total_mass: f64 = live.iter().map(|&s| bio[s]).sum();
     for &s in &live {
         let g = genome(s);
-        let dormancy = g.dormancy as f64;
         let x = &w[s];
         let own_toxin = g.toxin as f64 * bio[s];
         let poison = (toxin_mass - own_toxin) / (total_mass + 0.01);
         let death = BASE_DEATH * (g.size as f64).powf(-0.2) * (1.0 - 0.3 * g.adhesion as f64)
-            + COLD_HEAT_DEATH * (1.0 - x.comfort).powi(2) * (1.0 - 0.9 * dormancy)
-            + DROUGHT_DEATH
-                * (1.0 - env.wetness)
-                * (1.0 - 0.9 * dormancy)
-                * (1.0 - 0.6 * g.adhesion as f64)
-            + OXYGEN_DEATH * x.stress_o2 * (1.0 - 0.5 * dormancy)
+            + COLD_HEAT_DEATH * (1.0 - x.comfort).powi(2)
+            + DROUGHT_DEATH * (1.0 - env.wetness) * (1.0 - 0.6 * g.adhesion as f64)
             + TOXIN_DEATH * poison;
-        let death = death * env.pace;
-        let upkeep_rate = MAINTENANCE
-            * env.pace
-            * (1.0 + g.motility as f64)
-            * (1.0 - 0.8 * dormancy * (1.0 - x.comfort));
+        let death = death * x.pace + OXYGEN_DEATH * x.stress_o2;
+        let upkeep_rate = MAINTENANCE * x.pace * (1.0 + g.motility as f64);
         let dead = bio[s] * (1.0 - (-death * days).exp());
         let burned = (bio[s] - dead) * (1.0 - (-upkeep_rate * days).exp());
         bio[s] -= dead + burned;
         let sunk = dead * env.sinks_carbon;
         pools[OM] += dead - sunk;
         out.export_c += sunk;
-        burn(pools, &mut out, in_film(g, env), burned);
+        burn(pools, burned);
         release(pools, &mut out, env.sinks, dead + burned);
     }
 
@@ -730,34 +748,13 @@ pub fn step_cell(
     out
 }
 
-/// Whether a strain lives in the lit film on top of mud, and trades oxygen
-/// with the air rather than with the mud.
-fn in_film(g: &Genome, env: &CellEnv) -> bool {
-    env.film && g.has(Module::OxygenicPhotosynthesis)
-}
-
-/// Whether a hunter and its prey ever meet. Water is stirred, but in still mud
-/// what oxygen kills lives below its reach, and what needs oxygen above.
-fn meets(hunter: &Genome, prey: &Genome, env: &CellEnv) -> f64 {
-    let deep = |g: &Genome| g.oxygen_tolerance < 0.5;
-    if env.film && deep(hunter) != deep(prey) {
-        0.0
-    } else {
-        1.0
-    }
-}
-
 /// Burns `carbon` mol for energy: with oxygen while there is any, and by
 /// fermenting it beyond that.
-fn burn(pools: &mut [f64; 7], out: &mut CellExchange, film: bool, carbon: f64) {
+fn burn(pools: &mut [f64; 7], carbon: f64) {
     pools[CO2] += carbon;
-    if film {
-        out.o2 -= carbon;
-    } else {
-        let oxygen = carbon.min(pools[O2].max(0.0));
-        pools[O2] -= oxygen;
-        pools[H2] += (carbon - oxygen) * H2_PER_FERMENT;
-    }
+    let oxygen = carbon.min(pools[O2].max(0.0));
+    pools[O2] -= oxygen;
+    pools[H2] += (carbon - oxygen) * H2_PER_FERMENT;
 }
 
 /// Returns the nutrients in `carbon` mol of broken-down biomass: most to the
@@ -803,7 +800,7 @@ mod tests {
             brackish: 0.0,
             meets: 35.0,
             murk: 0.0,
-            film: false,
+            shelter: 0.0,
             pace: 1.0,
             oxic: 1.0,
             temperature,
@@ -1107,6 +1104,80 @@ mod tests {
             bio[0]
         };
         assert!(run(1.0) < 1e-3 * run(0.0));
+    }
+
+    #[test]
+    fn spores_wait_for_the_air_to_go() {
+        // A year in air, then a month without. Returns what lives after each.
+        let live = |dormancy: f32| {
+            let mut g = Genome::base_bacterium();
+            g.temp_optimum = 290.0;
+            g.dormancy = dormancy;
+            let (reg, mut ids, mut bio) = one_strain(g, 1e-3);
+            let mut pools = [0.0; 7];
+            pools[OM] = 5.0;
+            pools[NIT] = 1.0;
+            pools[PHOS] = 0.1;
+            pools[CO2] = 10.0;
+            let mut e = env(290.0, 0.0);
+            let mut rng = Rng::from_seed(3);
+            [(1.0, 365), (0.0, 30)].map(|(oxygen, days)| {
+                e.oxygen = oxygen;
+                for _ in 0..days {
+                    step_cell(
+                        &reg,
+                        &e,
+                        &mut ids,
+                        &mut bio,
+                        &mut pools,
+                        &MutationRates::default(),
+                        &mut rng,
+                    );
+                }
+                bio[0]
+            })
+        };
+        assert_eq!(live(0.0), [0.0; 2]);
+        let [rested, woke] = live(0.9);
+        assert!((1e-4..1e-3).contains(&rested), "{rested:e}");
+        assert!(woke > 10.0 * rested, "{woke:e}");
+    }
+
+    #[test]
+    fn fine_pores_shelter_cells_from_hunters() {
+        let hunted = |shelter: f64| {
+            let mut reg = Registry::default();
+            let mut small = Genome::base_bacterium();
+            small.temp_optimum = 290.0;
+            let mut big = small.clone();
+            big.size = 5.0;
+            big.modules = [0.0; MODULE_COUNT];
+            big.modules[Module::Phagocytosis.index()] = 0.8;
+            let mut ids = vec![EMPTY; SLOTS];
+            let mut bio = vec![0.0; SLOTS];
+            ids[0] = reg.insert(small, None, 0.0);
+            ids[1] = reg.insert(big, None, 0.0);
+            (bio[0], bio[1]) = (0.1, 0.1);
+            let mut pools = [0.0; 7];
+            let mut e = env(290.0, 0.0);
+            e.shelter = shelter;
+            let mut rng = Rng::from_seed(4);
+            for _ in 0..10 {
+                step_cell(
+                    &reg,
+                    &e,
+                    &mut ids,
+                    &mut bio,
+                    &mut pools,
+                    &MutationRates::default(),
+                    &mut rng,
+                );
+            }
+            bio[0]
+        };
+        assert!(hunted(0.0) < 0.02, "{}", hunted(0.0));
+        // What dies in there is little: the hunters get none of it.
+        assert!(hunted(0.07) > 0.05, "{}", hunted(0.07));
     }
 
     #[test]

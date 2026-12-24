@@ -106,7 +106,8 @@ pub struct Genome {
     pub size: f32,
     /// Swimming, 0–1: spreads faster and finds food better; costs energy.
     pub motility: f32,
-    /// Spore-forming, 0–1: survives starvation, drought and freezing; costs energy.
+    /// Spore-forming, 0–1: rests through drought, frost and poisonous air; costs
+    /// energy.
     pub dormancy: f32,
     /// Stickiness, 0–1: cells clump into colonies that are hard to eat (and,
     /// one day, multicellular bodies). Costs energy.
@@ -181,6 +182,10 @@ impl Genome {
             }
             g
         };
+        let sleeper = |modules, oxygen_tolerance| Genome {
+            dormancy: 0.9,
+            ..microbe(modules, FRESH, 292.0, oxygen_tolerance)
+        };
         let grazer = |salinity| Genome {
             size: 6.0,
             motility: 0.4,
@@ -213,9 +218,11 @@ impl Genome {
             fixer(FRESH),
             microbe(&[(AerobicRespiration, 0.8)], FRESH, 288.0, 0.95),
             grazer(FRESH),
-            // Mud without oxygen: fermenters, and makers of methane.
-            microbe(&[(Fermentation, 0.8)], FRESH, 292.0, 0.1),
-            microbe(&[(Methanogenesis, 0.8)], FRESH, 292.0, 0.0),
+            // Mud without oxygen: fermenters, and makers of methane. Where air
+            // gets in they rest; even dry soil is full of them (Angel et al.
+            // 2012).
+            sleeper(&[(Fermentation, 0.8)], 0.1),
+            sleeper(&[(Methanogenesis, 0.8)], 0.0),
             // Brine: green algae, and red microbes that live on them.
             microbe(&[(OxygenicPhotosynthesis, 0.7)], 120.0, 295.0, 0.95),
             microbe(&[(AerobicRespiration, 0.7)], 200.0, 300.0, 0.95),

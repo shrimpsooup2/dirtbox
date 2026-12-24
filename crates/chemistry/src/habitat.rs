@@ -1,8 +1,8 @@
 //! The places inside a cell where microbes live (design §4.10, stage W2).
 //!
 //! A sea cell is one habitat, its sunlit surface water. A land cell is split
-//! into soil, waterlogged ground, and lakes, whose depths are a habitat of
-//! their own while the lake is parted into layers. The shares come from the
+//! into soil, marshes with water over mud, and lakes, whose depths are a habitat
+//! of their own while the lake is parted into layers. The shares come from the
 //! climate's water, and shift with it: what lives and lies on ground that
 //! changes hands goes with the ground.
 
@@ -17,20 +17,23 @@ use crate::registry::{EMPTY, Registry, StrainId};
 pub enum Habitat {
     /// The sea's surface water, or on land the soil.
     Ground = 0,
-    /// Waterlogged ground: bogs, fens, marshes and swamps.
+    /// The shallow water that stands in bogs, fens, marshes and swamps.
     Marsh = 1,
+    /// The dark, waterlogged ground beneath it.
+    Mud = 2,
     /// Lakes down to the depth that the wind stirs.
-    Lake = 2,
+    Lake = 3,
     /// The still water below.
-    Depths = 3,
+    Depths = 4,
 }
 
-pub const HABITATS: usize = 4;
+pub const HABITATS: usize = 5;
 
 impl Habitat {
     pub const ALL: [Habitat; HABITATS] = [
         Habitat::Ground,
         Habitat::Marsh,
+        Habitat::Mud,
         Habitat::Lake,
         Habitat::Depths,
     ];
@@ -44,7 +47,8 @@ impl Habitat {
         match self {
             Habitat::Ground if ocean => "Sea",
             Habitat::Ground => "Soil",
-            Habitat::Marsh => "Bogs and marshes",
+            Habitat::Marsh => "Marsh water",
+            Habitat::Mud => "Marsh mud",
             Habitat::Lake => "Lakes",
             Habitat::Depths => "Lake depths",
         }
@@ -104,7 +108,8 @@ impl Shape {
                 let rest = 1.0 - self.marsh - self.lake;
                 if rest < 0.5 * LEAST_SHARE { 0.0 } else { rest }
             }
-            Habitat::Marsh => self.marsh,
+            // The mud lies under the water.
+            Habitat::Marsh | Habitat::Mud => self.marsh,
             Habitat::Lake => self.lake,
             Habitat::Depths if self.deep > 0.0 => self.lake,
             Habitat::Depths => 0.0,
@@ -365,7 +370,7 @@ pub(crate) fn reshape(reg: &Registry, spots: &mut [Spot; HABITATS], old: &Shape,
     if old == new {
         return;
     }
-    let [ground, marsh, lake, depths] = spots;
+    let [ground, marsh, mud, lake, depths] = spots;
     const LAND: [Habitat; 3] = [Habitat::Ground, Habitat::Marsh, Habitat::Lake];
     let change = LAND.map(|h| new.share(h) - old.share(h));
     let grown = change.map(|c| c.max(0.0));
@@ -386,8 +391,11 @@ pub(crate) fn reshape(reg: &Registry, spots: &mut [Spot; HABITATS], old: &Shape,
         match h {
             // What the lake floods stays where it is, as mud.
             Habitat::Ground => leave(ground, share * dry_grown / total),
-            Habitat::Marsh if gone => leave(marsh, 1.0),
-            Habitat::Marsh => leave(marsh, share * dry_grown / total),
+            Habitat::Marsh => {
+                let pools = if gone { 1.0 } else { share * dry_grown / total };
+                leave(marsh, pools);
+                leave(mud, pools);
+            }
             _ => {
                 let pools = if gone { 1.0 } else { 0.0 };
                 leave(lake, pools);
@@ -397,7 +405,7 @@ pub(crate) fn reshape(reg: &Registry, spots: &mut [Spot; HABITATS], old: &Shape,
     }
     if !loose.is_empty() {
         let lives = std::mem::take(&mut loose.strains);
-        for ((spot, grown), h) in [&mut *ground, &mut *marsh, &mut *lake]
+        for ((spot, grown), h) in [&mut *ground, &mut *mud, &mut *lake]
             .into_iter()
             .zip(grown)
             .zip(LAND)
@@ -413,8 +421,15 @@ pub(crate) fn reshape(reg: &Registry, spots: &mut [Spot; HABITATS], old: &Shape,
                 *a += b * part;
             }
             if grown > 0.0 {
+                // Ground that is flooded turns to mud, and half of what lived
+                // on it to life in the water.
+                let floats = if h == Habitat::Marsh { 0.5 } else { 0.0 };
                 for &(id, amount) in &lives {
-                    spot.welcome(reg, id, amount * grown / total);
+                    let amount = amount * grown / total;
+                    spot.welcome(reg, id, amount * (1.0 - floats));
+                    if floats > 0.0 {
+                        marsh.welcome(reg, id, amount * floats);
+                    }
                 }
             }
         }
@@ -427,6 +442,22 @@ pub(crate) fn reshape(reg: &Registry, spots: &mut [Spot; HABITATS], old: &Shape,
         let parcel = depths.give_all((old.deep - new.deep) / old.deep);
         lake.take_in(reg, &parcel, 1.0);
     }
+}
+
+/// Lets a marsh's water and its mud trade what is dissolved, and cells.
+/// `sinks` and `rises` are the shares of each pool that go down from the water
+/// and up from the mud, and `cells` those of the living.
+pub(crate) fn seep(
+    reg: &Registry,
+    [water, mud]: [&mut Spot; 2],
+    sinks: &[f64; POOLS],
+    rises: &[f64; POOLS],
+    cells: [f64; 2],
+) {
+    let sinking = water.give_up(sinks, cells[0]);
+    let rising = mud.give_up(rises, cells[1]);
+    mud.take_in(reg, &sinking, 1.0);
+    water.take_in(reg, &rising, 1.0);
 }
 
 /// Mixes water between two layers of a lake: `up` and `down` are the shares of

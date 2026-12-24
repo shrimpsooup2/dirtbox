@@ -13,7 +13,9 @@ use dirtbox_planet::{PlanetParams, Terrain};
 
 use crate::events::{LifeEvent, Milestone};
 use crate::genome::{Genome, MODULE_COUNT, Module};
-use crate::habitat::{HABITATS, Habitat, Layer, MIN_IMMIGRANT, Parcel, Shape, Spot, reshape, stir};
+use crate::habitat::{
+    HABITATS, Habitat, Layer, MIN_IMMIGRANT, Parcel, Shape, Spot, reshape, seep, stir,
+};
 use crate::metabolism::{
     self, CO2, CellEnv, DAY, EXPORT_FRACTION, H2, MIN_BIOMASS, N_PER_C, NIT, O2, O2_SATURATION,
     O2_TODAY, OM, P_PER_C, PHOS, POOLS, RED, SLOTS, YEAR, oxygen_solubility,
@@ -81,11 +83,22 @@ const DEEP_P: f64 = 2.2e-3;
 const DEEP_DEPTH: f64 = 3_700.0;
 
 // Inland waters.
-/// Water in waterlogged ground that roots and microbes live in, m.
-const MARSH_WATER: f64 = 0.3;
-/// Air enters waterlogged ground only by diffusion (2 × 10⁻⁹ m² s⁻¹) through
-/// its top few centimetres, m per day.
-const MARSH_PISTON: f64 = 0.005;
+/// Water that stands in a marsh, and water in the mud below that roots and
+/// microbes live in, m.
+const MARSH_WATER: f64 = 0.15;
+const MUD_WATER: f64 = 0.3;
+/// Gas exchange of water that reeds shelter from the wind, m per day.
+const MARSH_PISTON: f64 = 0.5;
+/// What is dissolved passes between water and mud only by diffusion
+/// (2 × 10⁻⁹ m² s⁻¹) through the top few centimetres, m per day.
+const MUD_PISTON: f64 = 0.005;
+/// Speed at which worms and roots stir cells into mud and out of it, m per day
+/// (10 cm² a year over 10 cm).
+const MUD_STIRS: f64 = 3.0e-5;
+/// Cells that find room in pores too fine for their hunters, mol C per m³ of
+/// water in the mud. It holds about 10⁹ of 20 fg in each cm³ almost wherever
+/// one looks (Schmidt et al. 1998).
+const MUD_SHELTERS: f64 = 1.7;
 /// Pace of life in ice.
 const PACE_IN_ICE: f64 = 0.05;
 /// Share of dead plankton that is not dissolved at once but sinks, how fast,
@@ -288,7 +301,7 @@ impl Water {
             Habitat::Ground if terrain.ocean_mask()[i] => {
                 (c.temperature[i].max(271.4), c.salt.sea_surface(i))
             }
-            Habitat::Ground | Habitat::Marsh => (c.temperature[i], c.salt.ground[i]),
+            Habitat::Ground | Habitat::Marsh | Habitat::Mud => (c.temperature[i], c.salt.ground[i]),
             Habitat::Lake => (c.lakes.surface[i], c.salt.lake_salinity[i]),
             Habitat::Depths => (c.lakes.deep[i], c.salt.lake_salinity[i]),
         };
@@ -382,7 +395,7 @@ impl Scene<'_> {
             brackish: 0.0,
             meets: sea,
             murk: 0.0,
-            film: habitat == Habitat::Marsh,
+            shelter: 0.0,
             temperature: water.temperature,
             wetness: 1.0,
             pace: paces(t < 271.15),
@@ -424,7 +437,19 @@ impl Scene<'_> {
             Habitat::Marsh => {
                 env.brackish = coast;
                 depth = MARSH_WATER;
-                piston = MARSH_PISTON;
+                // Ice seals it, all but the cracks.
+                piston = MARSH_PISTON * if t < 271.15 { 0.1 } else { 1.0 };
+                h2_escapes = depth / piston;
+                env.murk = (CLEAR_WATER + BROWN_WATER * pools[OM].max(0.0) / depth) * depth;
+                env.sinks = PARTICLES * SINKING / (SINKING + ROTS_SINKING * depth);
+                env.sinks_carbon = env.sinks;
+            }
+            Habitat::Mud => {
+                env.brackish = coast;
+                env.light = 0.0;
+                env.shelter = MUD_SHELTERS * MUD_WATER;
+                depth = MUD_WATER;
+                // As bubbles, and through the hollow stems of reeds.
                 h2_escapes = H2_ESCAPE_DAYS;
             }
             Habitat::Lake | Habitat::Depths => {
@@ -465,7 +490,7 @@ impl Scene<'_> {
         if depth > 0.0 {
             env.column = depth / self.mixed;
             let held = pools[O2].max(0.0);
-            if env.film && saturated > 0.0 {
+            if habitat == Habitat::Mud && saturated > 0.0 {
                 // Oxygen that soaks into mud from above and is used up on the
                 // way fades with the square of depth, so what the mud holds
                 // tells how deep it gets.
@@ -526,9 +551,14 @@ impl Scene<'_> {
                 s.biomass *= share;
                 sum.spawns.push((habitat, s));
             }
-            if habitat == Habitat::Lake {
-                // Into the depths, or stirred up again from the bed.
-                let below = if shape.deep > 0.0 { 3 } else { 2 };
+            if matches!(habitat, Habitat::Marsh | Habitat::Lake) {
+                // Into the mud or the depths, or stirred up again from the bed.
+                let below = match habitat {
+                    Habitat::Marsh => Habitat::Mud,
+                    _ if shape.deep > 0.0 => Habitat::Depths,
+                    _ => Habitat::Lake,
+                }
+                .index();
                 for (k, amount) in [OM, NIT, PHOS].into_iter().zip(sunk) {
                     spots[below].pools[k] += amount;
                 }
@@ -552,8 +582,25 @@ impl Scene<'_> {
             let deep = climate.land.lake_depth(climate.geometry(), i) - top;
             let both = 1.0 / top + 1.0 / deep;
             let water = (1.0 - (-climate.lakes.mixing[i] * self.dt * both).exp()) / both;
-            let [_, _, lake, depths] = &mut spots;
+            let [_, _, _, lake, depths] = &mut spots;
             stir(self.registry, lake, depths, water / top, water / deep);
+        }
+        if shape.marsh > 0.0 {
+            // Water that trades places with the mud's, and cells, m.
+            let both = 1.0 / MARSH_WATER + 1.0 / MUD_WATER;
+            let days = self.dt / DAY;
+            let moved = |speed: f64| (1.0 - (-speed * days * both).exp()) / both;
+            let (water, cells) = (moved(MUD_PISTON), moved(MUD_STIRS));
+            let mut rises = mud_dissolves();
+            rises.iter_mut().for_each(|r| *r *= water / MUD_WATER);
+            let [_, marsh, mud, _, _] = &mut spots;
+            seep(
+                self.registry,
+                [marsh, mud],
+                &[water / MARSH_WATER; POOLS],
+                &rises,
+                [cells / MARSH_WATER, cells / MUD_WATER],
+            );
         }
         sum
     }
@@ -602,7 +649,7 @@ impl Scene<'_> {
             w[RED] +=
                 (VENT_REDUCTANT * vent + UPWELLING_REDUCTANT * tectonics * self.deep_oxic) * years;
             out.supplied = [VENT_NITROGEN, VENT_PHOSPHORUS].map(|x| x * vent * years);
-        } else if matches!(habitat, Habitat::Ground | Habitat::Marsh) {
+        } else if matches!(habitat, Habitat::Ground | Habitat::Mud) {
             out.supplied[1] =
                 WEATHERING_PHOSPHORUS * terrain.fresh_rock(i) * e.wetness * e.pace * years;
         }
@@ -645,6 +692,17 @@ impl Scene<'_> {
         out.co2 = metabolism::split_pools(&w, spot.pools) - self.co2_share;
         out
     }
+}
+
+/// Share of each pool in a marsh's mud that its water holds dissolved. Mud
+/// clings to nutrients and organics as soil does.
+fn mud_dissolves() -> [f64; POOLS] {
+    let water = MUD_WATER * FRESH_WATER_DENSITY;
+    let mut shares = [1.0; POOLS];
+    shares[OM] = water / HOLDS_ORGANICS;
+    shares[NIT] = water / HOLDS_NITROGEN;
+    shares[PHOS] = water / HOLDS_PHOSPHORUS;
+    shares
 }
 
 /// Share of the light that snow lets through to the ground.
@@ -701,13 +759,20 @@ impl Biosphere {
             for k in [NIT, PHOS] {
                 let moved = layers[0].pools[i][k] * shape.marsh;
                 layers[0].pools[i][k] -= moved;
-                layers[1].pools[i][k] = moved;
+                // What is dissolved is as strong in the water as in the mud.
+                let water = mud_dissolves()[k] * MARSH_WATER / MUD_WATER;
+                layers[1].pools[i][k] = moved * water / (1.0 + water);
+                layers[2].pools[i][k] = moved / (1.0 + water);
             }
             let water = shape.lake * climate.land.lake_depth(climate.geometry(), i);
-            for (h, share) in [(2, 1.0 - shape.deep), (3, shape.deep)] {
+            let lakes = [
+                (Habitat::Lake, 1.0 - shape.deep),
+                (Habitat::Depths, shape.deep),
+            ];
+            for (habitat, share) in lakes {
+                let h = habitat.index();
                 layers[h].pools[i][PHOS] = LAKE_P * water * share;
                 layers[h].pools[i][NIT] = LAKE_P * n_ratio * water * share;
-                let habitat = Habitat::ALL[h];
                 let w = Water::of(climate, terrain, i, habitat);
                 let air = planet.atmosphere.o2 / O2_TODAY;
                 let soluble = oxygen_solubility(w.temperature - FREEZING_FRESH, w.salinity);
@@ -803,10 +868,10 @@ impl Biosphere {
     }
 
     /// The same for each of the habitats that plants root in: soil (or the
-    /// sea), waterlogged ground and the surface water of lakes.
+    /// sea), the mud of marshes and the surface water of lakes.
     pub fn rooted_mut(&mut self) -> [&mut [[f64; POOLS]]; 3] {
-        let [ground, marsh, lake, _] = &mut self.layers;
-        [&mut ground.pools, &mut marsh.pools, &mut lake.pools]
+        let [ground, _, mud, lake, _] = &mut self.layers;
+        [&mut ground.pools, &mut mud.pools, &mut lake.pools]
     }
 
     /// Starlight at each cell's surface in the last step (daily mean, all
@@ -1226,16 +1291,17 @@ impl Biosphere {
             deep_oxic: 1.0 / (1.0 + air_oxygen / 0.05),
         };
         let shapes = &mut self.shapes;
-        let [ground, marsh, lake, depths] = &mut self.layers;
+        let [ground, marsh, mud, lake, depths] = &mut self.layers;
         let results: Vec<CellSum> = ground
             .split()
             .zip(marsh.split())
+            .zip(mud.split())
             .zip(lake.split())
             .zip(depths.split())
             .zip(shapes.par_iter_mut())
             .enumerate()
             .with_min_len(PARALLEL_MIN / 4)
-            .map(|(i, ((((a, b), c), d), shape))| scene.run_cell(i, shape, [a, b, c, d]))
+            .map(|(i, (((((a, b), c), d), e), shape))| scene.run_cell(i, shape, [a, b, c, d, e]))
             .collect();
 
         // --- Sum the fluxes in cell order (deterministic) ----------------
@@ -1307,7 +1373,7 @@ impl Biosphere {
         let (geo, land) = (climate.geometry(), &climate.land);
         let drainage = climate.drainage();
         let reg = &self.registry;
-        let [ground, marsh, lake, _] = &mut self.layers;
+        let [ground, marsh, _, lake, _] = &mut self.layers;
         let mut arriving = vec![Parcel::default(); self.shapes.len()];
         for &cell in &drainage.order {
             let i = cell as usize;
@@ -1329,7 +1395,7 @@ impl Biosphere {
                 if self.shapes[i].marsh > 0.0 {
                     // Rain rinses out the brown water that stands in a marsh.
                     let water = MARSH_WATER * FRESH_WATER_DENSITY;
-                    let rinse = shares(water, HOLDS_NITROGEN, HOLDS_PHOSPHORUS);
+                    let rinse = shares(water, water, water);
                     load.add(&marsh.spot(i).give_up(&rinse, cells), area);
                 }
             }

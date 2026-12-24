@@ -176,12 +176,13 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
             mods.join(", ")
         );
         let gt = |mol: f64| mol * 12e-15;
-        let [sea, marsh, lake, depths, soil] = st.habitat_biomass.map(gt);
+        let [sea, marsh, mud, lake, depths, soil] = st.habitat_biomass.map(gt);
+        let marshes = marsh + mud;
         println!(
-            "        microbes, Gt C: sea {sea:.3} · soil {soil:.3} · marshes {marsh:.3} · lakes {:.3} · methane {:.1} Mt/yr, {:.0}% from marshes",
+            "        microbes, Gt C: sea {sea:.3} · soil {soil:.3} · marshes {marshes:.3} · lakes {:.3} · methane {:.1} Mt/yr, {:.0}% from marshes",
             lake + depths,
             st.methane.iter().sum::<f64>() * 16e-12,
-            100.0 * st.methane[1] / st.methane.iter().sum::<f64>().max(1e-30)
+            100.0 * (st.methane[1] + st.methane[2]) / st.methane.iter().sum::<f64>().max(1e-30)
         );
         // Road to multicellularity: biomass-weighted colony traits.
         let (mut adh, mut dif, mut w) = (0.0, 0.0, 0.0);

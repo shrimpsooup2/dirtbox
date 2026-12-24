@@ -832,9 +832,10 @@ litter and peat in `crates/organism/src/dead.rs`.
   can lift it across the step in density (Osborn 1980).
 - **Ice** grows by Stefan's law once the surface has cooled to freezing.
 
-**Four habitats per cell**
-- Each cell holds a *ground* layer (sea surface or soil), *marshes*, the *lake
-  surface* and *lake depths*. Each has its own pools and strains.
+**Five habitats per cell**
+- Each cell holds a *ground* layer (sea surface or soil), *marsh water* over
+  *marsh mud*, the *lake surface* and *lake depths*. Each has its own pools and
+  strains.
 - The climate sets their shares. When borders shift, water, mud and life move
   with them and nothing is lost.
 - Rivers carry nutrients, organics and microbes downstream through the lakes to
@@ -846,8 +847,17 @@ litter and peat in `crates/organism/src/dead.rs`.
   logarithmic scale, and brine slows everyone. River mouths offer every
   salinity in between.
 - **Oxygen** dissolves by Weiss (1970), less in warm or salty water. Upkeep,
-  hunting and decay all use it up. It reaches only so far into wet mud, and
-  below that fermenters and methane-makers live out of their hunters' reach.
+  hunting and decay all use it up.
+- **Marshes have two storeys.** The water on top, 15 cm deep, has light and
+  trades gas with the air. The mud below is dark, holds roots, dead leaves and
+  most nutrients, and gets oxygen only as fast as it soaks in. What is
+  dissolved passes between the two by diffusion, and worms and roots stir a few
+  cells up and down. The finest pores shelter some 10⁹ cells in each cm³ from
+  their hunters.
+- **Rest.** Spore-formers slow down where drought, frost or oxygen makes life
+  hard. Everything slows alike, eating as well as dying, up to a thousandfold
+  (Price & Sowers 2004). So methane-makers outlast dry seasons and airy years,
+  as they do in real soils, and wake when the mud loses its oxygen.
 - **Bogs and marshes** hold litter that hardly rots. A little sinks and turns to
   peat, which rots hundreds of times slower (Clymo 1984) unless it dries out.
 - **Air decides how life starts.** Without oxygen, base bacteria start at vents
@@ -856,7 +866,7 @@ litter and peat in `crates/organism/src/dead.rs`.
 - **Land animals** can graze only on microbes that grow on top of the ground in
   the light, not on those inside the soil.
 
-Three flaws showed up on the way, each traced to its cause:
+Four flaws showed up on the way, each traced to its cause:
 - Strains stopped adapting once a cell's eight places were full: every mutant
   was at once merged back into its parent. Mutants now live beside their parent
   until the next one comes. When near twins merge, which genome stays is drawn
@@ -865,10 +875,15 @@ Three flaws showed up on the way, each traced to its cause:
   their surface took on the air's temperature at once.
 - Hand-made maps got the relief of average mountains everywhere. Rivers now cut
   them by slope, as on noise worlds.
+- Methane from marshes faded from about 400 to 70 Mt a year in ten planet years.
+  Marshes were one well-mixed layer, where algae that also hunt ate the
+  fermenters and methane-makers. Parting water from mud was not enough: oxygen
+  killed off nearly every methane-maker before the first plants had fed the
+  mud. Rest was the missing piece.
 
 | | Dirtbox | Earth |
 |---|---|---|
-| Methane from wetlands, Mt a year | 140–400 at first, 30–70 after ten planet years | ~150 |
+| Methane from wetlands, Mt a year | 45–60, steady over ten planet years | ~150 |
 | Methane in the air, ppm | 0.6–0.8 | 0.7 before industry |
 | Peat gathered, Gt C a plant year | 0.01–0.04 | ~0.05–0.1 |
 | Surface layer of warm lakes in their warmest weeks, m | 8–15 | 5–30 |
@@ -889,9 +904,10 @@ beside the code):
   respire and hunt make up two thirds to over 90% of microbial life on modern
   worlds. Making pathways share the cell strictly only took it from 88% to 84%
   on one world, and no new pathway evolved there in the 40 years that the
-  Phase 2 check allows, so the cause lies elsewhere. It eats the fermenters that
-  methane-makers live on, so methane sinks over the years while food piles up in
-  the mud.
+  Phase 2 check allows, so the cause lies elsewhere.
+- Marshes give off about 3% of what their plants grow as methane, as real ones
+  do (Whiting & Chanton 1993). But their plants grow too little, so the total is
+  a third of Earth's.
 - Nothing eats methane, and none forms from acetate. The two roughly cancel.
 - There is no pH and no denitrification.
 - Phosphorus never leaves the deep sea, so it creeps up by ~0.03% a year.
@@ -1256,9 +1272,9 @@ experiments; it is not needed for the world to evolve.
   so specialists beat generalists where one resource dominates.
 - **Death:** a base rate, maintenance respiration, cold or heat outside the
   strain's comfort range, drought on land, O₂ poisoning (anaerobes), toxins
-  from neighbours and predation. Dormancy (spores) softens stress deaths at a
-  running cost. Dead cells become organics; their nutrients return to the
-  water, with 15% sinking to the deep ocean.
+  from neighbours and predation. Dormancy (spores) slows a strain's
+  pace of life in hard times, at a running cost. Dead cells become organics;
+  their nutrients return to the water, with 15% sinking to the deep ocean.
 - **Vents** add a hot gradient (up to 360 K) over half of a strong vent cell;
   base bacteria (fermenters, optimum 47 °C) live there and adapt outward.
 - **Abiotic chemistry:** UV and lightning organics (shut off by an ozone
@@ -2004,3 +2020,4 @@ negative pools), headless scenario tests, and benchmarks.
 | 34 | Animals meet water by chance until W5 | The living surface has no rivers yet, and animals have no brains to walk to them. How far they wander and how much water lies about set the odds, so deserts are dry and marshes are not |
 | 35 | Lack of oxygen is paid in sugar | A body short of oxygen ferments and dies when its sugar runs out. That needs no timer, and small, cold bodies last longer, as they do in nature |
 | 36 | Fast growth costs upkeep | The gene for growth was free, so evolution would have driven it to its bound. Measurements on fast-growing salmon set the price |
+| 37 | Mud is a habitat of its own | Methane faded because marsh water and mud were one layer, and a rule that kept hunters from their prey there hid only part of it. The mud is now a dark layer under airy water with real diffusion between them, and that rule is gone. Dormancy now slows a strain's whole pace of life, so spores neither grow nor die to speak of; before, it only softened some deaths |
