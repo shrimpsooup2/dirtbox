@@ -16,7 +16,7 @@ use dirtbox_core::Vec3;
 use dirtbox_geology::Boundary;
 use dirtbox_geology::rock::{BASALT, CARBONATE, Column, GRANITE, SEDIMENT};
 use dirtbox_grid::GeodesicGrid;
-use dirtbox_organism::GrowthForm;
+use dirtbox_organism::{BARE, GrowthForm};
 use dirtbox_sim::WorldState;
 
 pub type Rgb = [u8; 3];
@@ -511,6 +511,7 @@ impl Overlay {
                     Overlay::CellArea => grid.area(cell) * radius_km * radius_km,
                     Overlay::LeafCover => veg.leaf_area()[i],
                     Overlay::CanopyHeight => veg.canopy_height(cell),
+                    Overlay::GrowthForms if veg.leaf_area()[i] < BARE && !t.is_ocean(cell) => -1.0,
                     Overlay::GrowthForms => veg.dominant(cell).map_or(-1.0, |c| {
                         let g = &veg.lineage(c.lineage).unwrap().genome;
                         GrowthForm::ALL.iter().position(|&f| f == g.form()).unwrap() as f64
@@ -952,7 +953,7 @@ impl Overlay {
                         }
                     })
                     .collect(),
-                Legend::sequential("1 cm", "40 m", "Height of the tallest plants, logarithmic."),
+                Legend::sequential("1 cm", "40 m", "Height of the canopy, logarithmic."),
             ),
             Overlay::Animals => (
                 (0..n)
@@ -1231,7 +1232,8 @@ fn log_scale(v: f32, lo: f32, hi: f32) -> f32 {
     (v / lo).ln() / (hi / lo).ln()
 }
 
-/// Categorical hues for growth forms: greens get darker as plants get taller.
+/// Categorical hues for growth forms: greens get darker as plants get taller,
+/// and lean to blue where they stand in water.
 pub fn growth_form_colour(f: GrowthForm) -> Rgb {
     hex(match f {
         GrowthForm::Seaweed => 0x3987e5,
@@ -1239,6 +1241,9 @@ pub fn growth_form_colour(f: GrowthForm) -> Rgb {
         GrowthForm::Herb => 0x9cc94a,
         GrowthForm::Shrub => 0x3fa35b,
         GrowthForm::Tree => 0x1f6b3a,
+        GrowthForm::Reed => 0x7fd0b8,
+        GrowthForm::Mangrove => 0x17807a,
+        GrowthForm::Succulent => 0xd97fb0,
     })
 }
 

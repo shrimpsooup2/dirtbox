@@ -28,12 +28,26 @@ pub fn saturation_growth(t: f64) -> f64 {
 /// column holds about a third of what a well-mixed layer would:
 /// W_sat ≈ 0.35 · 0.622 · e_s / g, about 38 kg m⁻² at 288 K on Earth.
 pub fn saturated_column_water(t: f64, gravity: f64) -> f64 {
-    0.35 * 0.622 * saturation_vapour_pressure(t) / gravity
+    0.35 * WATER_TO_AIR * saturation_vapour_pressure(t) / gravity
 }
 
 /// Saturation specific humidity at the surface, kg kg⁻¹.
 pub fn saturation_specific_humidity(t: f64, pressure: f64) -> f64 {
-    (0.622 * saturation_vapour_pressure(t) / pressure.max(1.0)).min(1.0)
+    (WATER_TO_AIR * saturation_vapour_pressure(t) / pressure.max(1.0)).min(1.0)
+}
+
+/// Mass of a mol of water relative to a mol of air.
+pub const WATER_TO_AIR: f64 = 0.622;
+/// Even in saturated air, leaves in the sun are a little warmer than the air
+/// around them, and lose water to it: the least dryness that they feel, as a
+/// share of the air's molecules.
+const LEAST_DRYNESS: f64 = 1.0e-3;
+
+/// Dryness that leaves feel in air at temperature `t` (K) and relative humidity
+/// `humidity`: the water vapour the air lacks, as a share of its molecules.
+pub fn leaf_dryness(t: f64, humidity: f64, pressure: f64) -> f64 {
+    let lacks = saturation_vapour_pressure(t) * (1.0 - humidity).max(0.0) / pressure.max(1.0);
+    lacks.max(LEAST_DRYNESS)
 }
 
 /// Gray infrared optical depth of the atmosphere.

@@ -38,7 +38,7 @@ const SOIL_BLANKET: f64 = 0.5;
 const DEEPEST_SOIL: f64 = 2.0;
 const THINNEST_SOIL: f64 = 0.1;
 /// Depth of the topsoil, m.
-const TOPSOIL: f64 = 0.3;
+pub const TOPSOIL: f64 = 0.3;
 /// Water that soil holds against gravity but gives up to roots, kg m⁻³.
 const SOIL_HOLDS: f64 = 150.0;
 /// How unevenly soils wet up: the share of new water that passes through a
@@ -54,9 +54,12 @@ const STORM_SHARE: f64 = 0.1;
 // --- Evaporation --------------------------------------------------------------
 /// Transpiration of a closed canopy with all the water it wants, relative to
 /// open water: leaves breathe through pores.
-const CANOPY_BREATHES: f64 = 0.85;
+pub const CANOPY_BREATHES: f64 = 0.85;
 /// Roots keep up until the soil has given up this share of its water.
 const EASY_WATER: f64 = 0.5;
+/// Share of its roots that must stand in moist soil for a plant to get all the
+/// water it wants: those roots then draw harder (Jarvis 1989).
+pub const ROOTS_COPE: f64 = 0.5;
 
 // --- Groundwater --------------------------------------------------------------
 /// Water released per metre the table falls, as a share of the rock's volume.
@@ -165,8 +168,54 @@ pub struct LandWater {
     evaporated: Vec<f64>,
     /// Running yearly mean of `discharge`, m³ s⁻¹.
     mean_discharge: Vec<f64>,
+    /// Water that entered the topsoil, the subsoil and the groundwater in the
+    /// last step, kg m⁻² s⁻¹.
+    entered: Vec<[f64; 3]>,
+    /// Water that roots drew from the topsoil, the subsoil and the water table
+    /// in the last step, and what dried off bare ground, kg m⁻² s⁻¹.
+    drawn: Vec<[f64; 3]>,
+    dried: Vec<f64>,
     /// Planet time those means cover so far, s.
     covered: f64,
+}
+
+/// Share of a cell's dry ground where the water table lies less than `depth` m
+/// down, 0–1, when it lies `table` m down on average. Hollows are nearer to it
+/// than ridges are.
+pub fn table_within(table: f64, depth: f64) -> f64 {
+    let steep = 0.5 * TIGHTENING;
+    let above = depth - table;
+    if above <= 0.0 {
+        LOW_GROUND * (steep * above).exp()
+    } else {
+        let high = 1.0 - LOW_GROUND;
+        1.0 - high * (-steep * LOW_GROUND / high * above).exp()
+    }
+}
+
+/// How a cell's plants draw water out of the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Roots {
+    /// Shares of their fine roots in the topsoil and in the subsoil, 0–1.
+    pub top: f64,
+    pub sub: f64,
+    /// Share of the ground where roots reach the water table, 0–1.
+    pub tap: f64,
+    /// How far the leaves open their pores, 0–1: only as far as their
+    /// photosynthesis has use for CO₂.
+    pub open: f64,
+}
+
+impl Default for Roots {
+    /// Roots about 1 m deep, under leaves with all pores open.
+    fn default() -> Self {
+        Self {
+            top: 0.6,
+            sub: 0.4,
+            tap: 0.0,
+            open: 1.0,
+        }
+    }
 }
 
 /// What each store would give up to the air in a cell, kg m⁻² s⁻¹.
@@ -174,8 +223,12 @@ pub struct LandWater {
 pub struct Drying {
     pub lake: f64,
     pub marsh: f64,
+    /// From the topsoil, through bare ground.
+    pub bare: f64,
+    /// Through roots: from the topsoil, the subsoil and the water table.
     pub top: f64,
     pub sub: f64,
+    pub tapped: f64,
     /// From snow, which takes its heat of melting too.
     pub snow: f64,
 }
@@ -186,15 +239,17 @@ impl Drying {
         for rate in [
             &mut self.lake,
             &mut self.marsh,
+            &mut self.bare,
             &mut self.top,
             &mut self.sub,
+            &mut self.tapped,
         ] {
             *rate *= share;
         }
     }
 
     pub fn total(&self) -> f64 {
-        self.lake + self.marsh + self.top + self.sub + self.snow
+        self.lake + self.marsh + self.bare + self.top + self.sub + self.tapped + self.snow
     }
 }
 
@@ -376,6 +431,9 @@ impl LandWater {
             lake_loss: vec![0.0; n],
             evaporated: vec![0.0; n],
             mean_discharge: vec![0.0; n],
+            entered: vec![[0.0; 3]; n],
+            drawn: vec![[0.0; 3]; n],
+            dried: vec![0.0; n],
             covered: 0.0,
         };
         water.map_wetlands(terrain);
@@ -429,20 +487,68 @@ impl LandWater {
         }
     }
 
+    /// How wet the subsoil is, 0–1 (0 where the soil has none).
+    pub fn subsoil_wetness(&self, i: usize) -> f64 {
+        let capacity = self.form.sub_capacity[i];
+        if capacity > 0.0 {
+            (self.subsoil[i] / capacity).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Depth of a cell's soil, m.
+    pub fn soil_depth(&self, i: usize) -> f64 {
+        self.soil_capacity(i) / SOIL_HOLDS
+    }
+
+    /// Water that entered the topsoil, the subsoil and the groundwater in the
+    /// last step, kg m⁻² s⁻¹.
+    pub fn entered(&self, i: usize) -> [f64; 3] {
+        self.entered[i]
+    }
+
+    /// Water that roots drew from the topsoil, the subsoil and the water table
+    /// in the last step, kg m⁻² s⁻¹.
+    pub fn drawn(&self, i: usize) -> [f64; 3] {
+        self.drawn[i]
+    }
+
+    /// Water that dried off bare ground in the last step, kg m⁻² s⁻¹.
+    pub fn dried(&self, i: usize) -> f64 {
+        self.dried[i]
+    }
+
+    /// Shares of the topsoil and the subsoil that aren't frozen, 0–1.
+    pub fn thawed_layers(&self, i: usize) -> [f64; 2] {
+        let (thaw, frost) = (self.thaw[i], self.frost[i]);
+        if frost <= thaw {
+            return [1.0; 2];
+        }
+        let depth = self.soil_depth(i);
+        let free = |from: f64, to: f64| {
+            if to <= from {
+                return 0.0;
+            }
+            let frozen = (frost.min(to) - thaw.max(from)).max(0.0);
+            (1.0 - frozen / (to - from)).clamp(0.0, 1.0)
+        };
+        [free(0.0, TOPSOIL.min(depth)), free(TOPSOIL, depth)]
+    }
+
+    /// How easily roots find water in the topsoil and the subsoil, 0–1.
+    pub fn ease(&self, i: usize) -> [f64; 2] {
+        let ease = |wet: f64| (wet / (1.0 - EASY_WATER)).min(1.0);
+        let thawed = self.thawed_layers(i);
+        [
+            ease(self.surface_wetness(i)) * thawed[0],
+            ease(self.subsoil_wetness(i)) * thawed[1],
+        ]
+    }
+
     /// Height between a cell's lowest and highest ground, m.
     pub fn spread(&self, i: usize) -> f64 {
         self.form.spread[i]
-    }
-
-    /// Share of the soil that isn't frozen, 0–1.
-    pub fn thawed(&self, i: usize) -> f64 {
-        if self.frost[i] <= self.thaw[i] {
-            1.0
-        } else {
-            let depth = self.soil_capacity(i) / SOIL_HOLDS;
-            // What frost hasn't reached yet, and what has thawed again.
-            ((self.thaw[i] + (depth - self.frost[i]).max(0.0)) / depth).clamp(0.0, 1.0)
-        }
     }
 
     /// How firmly frost seals off the ground below, 0–1.
@@ -509,42 +615,48 @@ impl LandWater {
     }
 
     /// What each store of a cell gives up to air that would take `potential`
-    /// (kg m⁻² s⁻¹) from open water, under a canopy of `leaves` (m² per m²).
-    /// Lakes give up `brine` times what fresh water would.
+    /// (kg m⁻² s⁻¹) from open water, under a canopy of `leaves` (m² per m²)
+    /// that draws water through `roots`. Lakes give up `brine` times what
+    /// fresh water would.
     pub fn drying(
         &self,
         geo: &Geometry,
         i: usize,
         potential: f64,
         brine: f64,
-        leaves: f64,
+        (leaves, roots): (f64, Roots),
         dt: f64,
     ) -> Drying {
         let open = self.lake_share[i];
         let marsh = self.wetland[i];
         let dry = (1.0 - open - marsh).max(0.0);
         let cover = 1.0 - (-0.5 * leaves).exp();
-        let (top, sub) = (self.topsoil[i].max(0.0), self.subsoil[i].max(0.0));
-        // Bare ground dries from its topsoil, ever more slowly. Roots draw on
-        // the whole soil and keep up until about half its water is gone.
-        let thawed_top = if self.frost[i] > 0.0 {
-            (self.thaw[i] / TOPSOIL).min(1.0)
-        } else {
-            1.0
+        // Bare ground dries from its topsoil, ever more slowly.
+        let bare = (1.0 - cover) * self.surface_wetness(i) * self.thawed_layers(i)[0];
+        // Roots share their work out by how easily each layer gives up water,
+        // and turn to the water table for what the soil can't give.
+        let ease = self.ease(i);
+        let pull = [roots.top * ease[0], roots.sub * ease[1]];
+        let reach = pull[0] + pull[1];
+        let met = (reach / ROOTS_COPE).min(1.0);
+        let wanted = cover * CANOPY_BREATHES * roots.open;
+        let from = |pull: f64| {
+            if reach > 0.0 {
+                wanted * met * pull / reach
+            } else {
+                0.0
+            }
         };
-        let bare = (1.0 - cover) * self.surface_wetness(i) * thawed_top;
-        let roots = self.thawed(i)
-            * cover
-            * CANOPY_BREATHES
-            * (self.soil_wetness(i) / (1.0 - EASY_WATER)).min(1.0);
-        let from_top = top / (top + sub).max(1e-12);
+        let marsh_breathes = (1.0 - cover) + cover * CANOPY_BREATHES;
         Drying {
             snow: 0.0,
             // Guard: a lake can't lose more than half its water in a step.
             lake: (potential * brine * open).min(0.5 * self.lake[i] / (geo.area[i] * dt)),
-            marsh: potential * marsh * (CANOPY_BREATHES + (1.0 - CANOPY_BREATHES) * (1.0 - cover)),
-            top: potential * dry * (bare + roots * from_top),
-            sub: potential * dry * roots * (1.0 - from_top),
+            marsh: potential * marsh * marsh_breathes,
+            bare: potential * dry * bare,
+            top: potential * dry * from(pull[0]),
+            sub: potential * dry * from(pull[1]),
+            tapped: potential * dry * wanted * roots.tap * (1.0 - met),
         }
     }
 
@@ -557,18 +669,20 @@ impl LandWater {
                 f64::INFINITY
             }
         };
-        limit(self.topsoil[i], drying.top)
+        limit(self.topsoil[i], drying.bare + drying.top)
             .min(limit(self.subsoil[i], drying.sub))
-            .min(limit(self.groundwater(i), drying.marsh))
+            .min(limit(self.groundwater(i), drying.marsh + drying.tapped))
     }
 
     /// Takes `share` of `drying` out of the stores.
     pub fn dry(&mut self, geo: &Geometry, i: usize, drying: &Drying, share: f64, dt: f64) {
         let t = share * dt;
         self.lake[i] -= drying.lake * t * geo.area[i];
-        self.topsoil[i] -= drying.top * t;
+        self.topsoil[i] -= (drying.bare + drying.top) * t;
         self.subsoil[i] -= drying.sub * t;
-        self.water_table[i] += drying.marsh * t / (YIELD * WATER);
+        self.drawn[i] = [drying.top, drying.sub, drying.tapped].map(|rate| rate * share);
+        self.dried[i] = drying.bare * share;
+        self.water_table[i] += (drying.marsh + drying.tapped) * t / (YIELD * WATER);
     }
 
     /// Water reaching the ground of a cell (rain and meltwater, kg m⁻²) over
@@ -579,6 +693,7 @@ impl LandWater {
         self.lake[i] += on_lake * geo.area[i];
         let landing = water - on_lake;
         let mut runs_off = 0.0;
+        self.entered[i] = [0.0; 3];
         if landing > 0.0 {
             // Full ground takes in nothing more.
             let dry_land = (1.0 - self.lake_share[i]).max(1e-9);
@@ -592,10 +707,14 @@ impl LandWater {
             let too_fast = (-STORM_SHARE * intake * dt / landing).exp();
             runs_off = landing * (saturated + (1.0 - saturated) * too_fast);
             let mut sinking = landing - runs_off;
-            for (store, capacity) in [
+            for (layer, (store, capacity)) in [
                 (&mut self.topsoil[i], self.form.top_capacity[i]),
                 (&mut self.subsoil[i], self.form.sub_capacity[i]),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                self.entered[i][layer] = sinking / dt;
                 let wet = if capacity > 0.0 {
                     (*store / capacity).clamp(0.0, 1.0)
                 } else {
@@ -613,6 +732,7 @@ impl LandWater {
             let held_up = sinking * self.sealed(i);
             runs_off += held_up;
             sinking -= held_up;
+            self.entered[i][2] = sinking / dt;
             self.water_table[i] -= sinking / (YIELD * WATER);
             if self.water_table[i] < 0.0 {
                 // Full to the surface: the rest runs off.
@@ -919,6 +1039,9 @@ impl LandWater {
             self.baseflow[i] = coarse.baseflow[k];
             self.lake_loss[i] = coarse.lake_loss[k];
             self.evaporated[i] = coarse.evaporated[k];
+            self.entered[i] = coarse.entered[k];
+            self.drawn[i] = coarse.drawn[k];
+            self.dried[i] = coarse.dried[k];
         }
         self.covered = coarse.covered;
     }
@@ -1092,8 +1215,11 @@ mod tests {
         /// water, both mm.
         fn day(&mut self, rain: impl Fn(usize) -> f64, thirst: f64) {
             self.water.begin(DAY, YEAR);
+            let canopy = (2.0, Roots::default());
             for i in self.land().collect::<Vec<_>>() {
-                let drying = self.water.drying(&self.geo, i, thirst / DAY, 1.0, 2.0, DAY);
+                let drying = self
+                    .water
+                    .drying(&self.geo, i, thirst / DAY, 1.0, canopy, DAY);
                 let share = self.water.supply(i, &drying, DAY).min(1.0);
                 self.water.dry(&self.geo, i, &drying, share, DAY);
                 let fell = rain(i);

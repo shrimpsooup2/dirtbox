@@ -95,7 +95,7 @@ fn plants_adapt_their_pigments_to_a_red_star() {
         };
         config.planet.star = star;
         config.planet.orbit.semi_major_axis = distance;
-        config.vegetation.time_lapse = 50.0;
+        config.vegetation.time_lapse = 100.0;
         let mut w = world(config, StepMode::DailyMean);
         w.set_climate_stride(5);
         let land: Vec<u32> = {
@@ -104,9 +104,11 @@ fn plants_adapt_their_pigments_to_a_red_star() {
         };
         w.state_mut()
             .introduce_plants(&land, PlantGenome::grass(), 0.05);
-        // Long enough for ~1,000 plant years.
+        // Seedlings wait for gaps, so a change takes many generations: over
+        // eight seeds the shift was 5 nm after 1,000 plant years and 10 after
+        // 2,000.
         let plant_years = |w: &World| w.state().vegetation.stats().plant_years;
-        while plant_years(&w) < 1000 {
+        while plant_years(&w) < 2000 {
             run_years(&mut w, 1.0);
         }
         mean_pigment(&w)
@@ -118,8 +120,8 @@ fn plants_adapt_their_pigments_to_a_red_star() {
         ..Star::sun()
     };
     let distance = (red_dwarf.luminosity() / Star::sun().luminosity()).sqrt();
-    // Evolution is a matter of chance: over eight seeds the shift was
-    // 10 ± 8 nm, so judge the mean of four pairs of worlds.
+    // Evolution is a matter of chance: single worlds shift by 10 ± 5 nm, so
+    // judge the mean of four pairs.
     let shifts: Vec<f64> = std::thread::scope(|s| {
         let runs: Vec<_> = (0..4)
             .map(|seed| {

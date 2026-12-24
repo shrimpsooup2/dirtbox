@@ -16,7 +16,7 @@ use dirtbox_core::{SimTime, Vec3};
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_hw::{BudgetInputs, HardwareInfo, detect, recommend, speed_for_population};
 use dirtbox_organism::animal::{AnimalGenome, FoodKind, PartKind};
-use dirtbox_organism::{GrowthForm, PlantGenome};
+use dirtbox_organism::{GrowthForm, KINDS, Place, PlantGenome, SLA, water};
 use dirtbox_planet::{Brush, BrushMode, Preset};
 use dirtbox_sim::{EvolutionSettings, MutationBoost, World};
 
@@ -131,7 +131,7 @@ pub struct DirtboxApp {
     speed: f64,
     fast_forward: Option<FastForward>,
     fast_forward_choice: Milestone,
-    /// Which plant the seeding tool plants (index into `SEED_PLANTS`).
+    /// Which plant the seeding tool plants (see `seed_plant`).
     plant_choice: usize,
     /// Which animal the release tool releases (index into `SEED_ANIMALS`),
     /// and how many.
@@ -202,7 +202,7 @@ impl DirtboxApp {
             speed: 100.0,
             fast_forward: None,
             fast_forward_choice: Milestone::Metabolism(Module::OxygenicPhotosynthesis),
-            plant_choice: 1,
+            plant_choice: 0,
             animal_choice: 0,
             animal_count: 200,
             notice: None,
@@ -679,6 +679,12 @@ impl DirtboxApp {
                     );
                     row(ui, "Green land", format!("{:.0}%", 100.0 * v.green_land));
                     row(ui, "Under forest", format!("{:.0}%", 100.0 * v.forest_land));
+                    let wet: f64 = v.place_biomass[1..].iter().sum();
+                    row(
+                        ui,
+                        "In marshes, on shores",
+                        format!("{} Gt C", overlay::significant(gt(wet) as f32)),
+                    );
                     row(
                         ui,
                         "Tallest",
@@ -777,24 +783,28 @@ impl DirtboxApp {
         }
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("seed_plant")
-                .selected_text(SEED_PLANTS[self.plant_choice].0)
-                .width(90.0)
+                .selected_text(capitalised(seed_plant(self.plant_choice).0))
+                .width(110.0)
                 .show_ui(ui, |ui| {
-                    for (k, (name, _)) in SEED_PLANTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.plant_choice, k, *name);
+                    for k in 0..=KINDS.len() {
+                        let name = capitalised(seed_plant(k).0);
+                        ui.selectable_value(&mut self.plant_choice, k, name);
                     }
                 });
             if ui
                 .button("Plant on all land")
-                .on_hover_text("A god tool: introduces a simple plant everywhere on land, skipping evolution. It still has to survive the climate, the soil and the sky.")
+                .on_hover_text("A god tool: introduces plants everywhere on land, skipping evolution. They still have to survive the climate, the water, the soil and the sky.")
                 .clicked()
             {
                 let state = l.world.state();
                 let land: Vec<CellId> = state.grid.cells().filter(|&c| !state.terrain.is_ocean(c)).collect();
-                let genome = (SEED_PLANTS[self.plant_choice].1)();
-                l.world.state_mut().introduce_plants(&land, genome, 0.05);
+                let (name, genomes) = seed_plant(self.plant_choice);
+                let each = 0.05 / genomes.len() as f64;
+                for genome in genomes {
+                    l.world.state_mut().introduce_plants(&land, genome, each);
+                }
                 self.notice = Some((
-                    format!("Planted {} on {} land cells.", SEED_PLANTS[self.plant_choice].0.to_lowercase(), land.len()),
+                    format!("Planted {name} on {} land cells.", land.len()),
                     Instant::now(),
                 ));
                 l.colours_dirty = true;
@@ -2339,31 +2349,47 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
             ))
             .strong(),
         );
-        for k in cohorts.iter().take(8) {
-            let Some(r) = veg.lineage(k.lineage) else {
+        for place in Place::ALL {
+            let share = veg.site(cell).shares[place.index()];
+            let mut here: Vec<_> = cohorts
+                .iter()
+                .filter(|k| k.place == place && k.leaf * SLA >= 1e-3 * share)
+                .collect();
+            if here.is_empty() {
                 continue;
-            };
-            ui.horizontal(|ui| {
-                let [cr, cg, cb] = overlay::growth_form_colour(r.genome.form());
-                let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(sw, 2.0, Color32::from_rgb(cr, cg, cb));
-                ui.label(
-                    RichText::new(format!(
-                        "#{} {} m tall, {}/m²",
-                        r.serial,
-                        overlay::significant(k.height as f32),
-                        overlay::significant(k.density as f32)
-                    ))
+            }
+            here.sort_by(|a, b| b.leaf.total_cmp(&a.leaf));
+            ui.label(
+                RichText::new(format!("{}, {}%", place.label(), percent(share)))
+                    .weak()
                     .small(),
-                )
-                .on_hover_text(plant_details(
-                    &r.genome,
-                    r.parent,
-                    r.born / cal.year_length,
-                ));
-                ui.label(RichText::new(r.genome.form().label()).weak().small());
-            });
+            );
+            for k in here.iter().take(5) {
+                let Some(r) = veg.lineage(k.lineage) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    let [cr, cg, cb] = overlay::growth_form_colour(r.genome.form());
+                    let (sw, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(sw, 2.0, Color32::from_rgb(cr, cg, cb));
+                    ui.label(
+                        RichText::new(format!(
+                            "#{} {} m tall, LAI {}",
+                            r.serial,
+                            overlay::significant(k.height as f32),
+                            overlay::significant((k.leaf * SLA / share) as f32)
+                        ))
+                        .small(),
+                    )
+                    .on_hover_text(plant_details(
+                        &r.genome,
+                        r.parent,
+                        r.born / cal.year_length,
+                    ));
+                    ui.label(RichText::new(r.genome.form().label()).weak().small());
+                });
+            }
         }
     }
     let here: Vec<_> = state.animals.in_cell(cell).collect();
@@ -2549,15 +2575,21 @@ fn draw_arrows(
     }
 }
 
-/// A plant the seeding tool offers: its name and how to make its genome.
-type SeedPlant = (&'static str, fn() -> PlantGenome);
+/// What the seeding tool plants for a choice: the plants that cover today's
+/// Earth between them, or one of [`KINDS`].
+fn seed_plant(choice: usize) -> (&'static str, Vec<PlantGenome>) {
+    match choice.checked_sub(1) {
+        None => ("every kind", PlantGenome::modern()),
+        Some(k) => (KINDS[k].0, vec![(KINDS[k].1)()]),
+    }
+}
 
-/// Plants the seeding tool offers.
-const SEED_PLANTS: [SeedPlant; 3] = [
-    ("Moss", PlantGenome::moss),
-    ("Grass", PlantGenome::grass),
-    ("Trees", PlantGenome::tree),
-];
+fn capitalised(name: &str) -> String {
+    let mut letters = name.chars();
+    letters.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
 
 /// An animal the release tool offers: its name and how to make its genome.
 type SeedAnimal = (&'static str, fn() -> AnimalGenome);
@@ -2638,11 +2670,51 @@ fn animal_details(g: &AnimalGenome, parent: Option<u64>, born_year: f64) -> Stri
     )
 }
 
+/// How a plant gets its water and what it does to save it.
+fn water_ways(g: &PlantGenome) -> String {
+    let mut ways = vec![
+        format!("roots {} m deep", overlay::significant(g.root_depth)),
+        format!("pulls up to {:.1} MPa", water::breaking_tension(g)),
+    ];
+    let [_, c4, cam] = g.pathways();
+    if c4 >= 0.5 {
+        ways.push("concentrates its CO₂ (C4)".into());
+    }
+    if cam >= 0.5 {
+        ways.push("breathes in at night (CAM)".into());
+    }
+    if g.succulence >= 0.5 {
+        ways.push(format!(
+            "stores {} kg per m² of leaf",
+            overlay::significant(water::held(g) as f32)
+        ));
+    }
+    if g.air_channels >= 0.3 {
+        ways.push("air channels to its roots".into());
+    }
+    if g.salt_tolerance >= 10.0 {
+        ways.push(format!("bears {:.0} g/kg of salt", g.salt_tolerance));
+    }
+    if g.buoyancy >= 0.3 {
+        ways.push("floating seeds".into());
+    }
+    ways.join(" · ")
+}
+
+/// A share of the land in percent, with more digits where it is small.
+fn percent(share: f64) -> String {
+    if share >= 0.1 {
+        format!("{:.0}", 100.0 * share)
+    } else {
+        format!("{:.1}", 100.0 * share)
+    }
+}
+
 /// Hover text describing a plant lineage's genome.
 fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String {
     let (l, r, w) = g.allocation();
     format!(
-        "{} · grows to {} m · leaf pigment centred at {:.0} nm\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nArose in year {:.1}{}",
+        "{} · grows to {} m · leaf pigment centred at {:.0} nm\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nWater: {}\nArose in year {:.1}{}",
         g.form().label(),
         overlay::significant(g.max_height),
         g.pigment,
@@ -2662,6 +2734,7 @@ fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String
         },
         g.nitrogen_fixing * 100.0,
         g.land * 100.0,
+        water_ways(g),
         born_year,
         parent.map_or(String::new(), |p| format!(" from #{p}")),
     )

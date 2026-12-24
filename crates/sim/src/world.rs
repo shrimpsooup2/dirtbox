@@ -252,23 +252,34 @@ impl WorldState {
         );
         change.apply(&mut self.planet);
         plants.apply(&mut self.planet);
-        self.climate
-            .canopy
-            .copy_from_slice(self.vegetation.leaf_area());
+        self.dress_land(start + dt);
+    }
+
+    /// Hands the climate the plants' leaves and roots as they are at `now`,
+    /// planet time in seconds.
+    fn dress_land(&mut self, now: f64) {
+        let phase = now / self.planet.year_seconds();
+        let climate = &mut self.climate;
+        self.vegetation
+            .dress(phase, &mut climate.canopy, &mut climate.roots);
     }
 
     /// Plants one lineage of a producer genome in each of `cells` (seeding
     /// tool), drawing its carbon from the air.
     pub fn introduce_plants(&mut self, cells: &[CellId], genome: PlantGenome, biomass: f64) {
         let now = self.planet_seconds();
-        self.vegetation
-            .introduce(self.climate.geometry(), cells, genome, biomass, now);
+        let env = Environment {
+            grid: &self.grid,
+            terrain: &self.terrain,
+            climate: &self.climate,
+            planet: &self.planet,
+            start: now,
+        };
+        self.vegetation.introduce(&env, cells, genome, biomass);
         self.vegetation.take_pending().apply(&mut self.planet);
         self.vegetation
             .refresh_stats(self.climate.geometry(), &self.terrain);
-        self.climate
-            .canopy
-            .copy_from_slice(self.vegetation.leaf_area());
+        self.dress_land(now);
     }
 
     /// Steps the animals due at `now` (sim clock) and applies their breath

@@ -6,7 +6,7 @@ use dirtbox_chemistry::{Milestone, Module, pool};
 use dirtbox_climate::StepMode;
 use dirtbox_core::SimTime;
 use dirtbox_organism::animal::{AnimalGenome, FoodKind};
-use dirtbox_organism::{GrowthForm, PlantGenome};
+use dirtbox_organism::{GrowthForm, KINDS, PlantGenome};
 use dirtbox_planet::Preset;
 use dirtbox_sim::{EvolutionSettings, Landscape, World, WorldConfig};
 
@@ -86,20 +86,20 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
         world.state_mut().set_vegetation_time_lapse(t);
     }
     if let Some(kind) = &cfg.plants {
-        let genomes = match kind.as_str() {
-            "moss" => vec![PlantGenome::moss()],
-            "grass" => vec![PlantGenome::grass()],
-            "tree" => vec![PlantGenome::tree()],
-            "mix" => vec![
-                PlantGenome::moss(),
-                PlantGenome::grass(),
-                PlantGenome::tree(),
-            ],
-            other => {
-                return Err(format!(
-                    "unknown plants `{other}`: moss, grass, tree or mix"
-                ));
-            }
+        let genomes = if kind == "mix" {
+            PlantGenome::modern()
+        } else {
+            kind.split(',')
+                .map(|name| {
+                    PlantGenome::named(name.trim()).ok_or_else(|| {
+                        let known: Vec<&str> = KINDS.iter().map(|(name, _)| *name).collect();
+                        format!(
+                            "unknown plants `{name}`: mix, or any of {}",
+                            known.join(", ")
+                        )
+                    })
+                })
+                .collect::<Result<_, _>>()?
         };
         let land: Vec<u32> = {
             let s = world.state();

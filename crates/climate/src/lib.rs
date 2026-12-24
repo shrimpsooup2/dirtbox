@@ -42,7 +42,7 @@ use dirtbox_planet::{
 pub use dirtbox_planet::Drainage;
 pub use ice::Glaciers;
 pub use lakes::Lakes;
-pub use land::LandWater;
+pub use land::{CANOPY_BREATHES, LandWater, ROOTS_COPE, Roots, TOPSOIL, table_within};
 pub use salt::Salt;
 pub use stats::{ClimateZone, MonthlyStats, YearSummary};
 pub use tides::Coasts;
@@ -305,6 +305,11 @@ pub struct Climate {
     /// set by the producers. Plants darken the land and pump soil water into
     /// the air.
     pub canopy: Vec<f64>,
+    /// How that canopy draws water out of the ground.
+    pub roots: Vec<Roots>,
+    /// Water that sunlit leaves with wide open pores would have lost to the
+    /// air in the last step, per m² of leaves, kg m⁻² s⁻¹.
+    pub thirst: Vec<f64>,
     pub circulation: CirculationSummary,
     orographic: Vec<f64>,
     storminess: Vec<f64>,
@@ -391,6 +396,8 @@ impl Climate {
             precipitation: vec![0.0; n],
             evaporation: vec![0.0; n],
             canopy: vec![0.0; n],
+            roots: vec![Roots::default(); n],
+            thirst: vec![0.0; n],
             circulation: CirculationSummary::default(),
             orographic: Vec::new(),
             storminess: vec![1.0; n],
@@ -656,7 +663,8 @@ impl Climate {
                 let snowy = self.glaciers.snow_cover(i, 10.0);
                 let buried = snowy.max(self.glaciers.share(i));
                 let brine = salt::brine_evaporates(self.salt.lake_salinity[i], rh);
-                drying = self.land.drying(&self.geo, i, potential, brine, leaves, dt);
+                let canopy = (leaves, self.roots[i]);
+                drying = self.land.drying(&self.geo, i, potential, brine, canopy, dt);
                 drying.shrink(1.0 - buried);
                 drying.snow = 0.3 * potential * snowy;
                 let wanted = drying.total();
@@ -711,6 +719,10 @@ impl Climate {
             }
             if !ocean[i] {
                 let open_water = potential * (1.0 + saturation_growth(t) * (new_t - t)).max(0.0);
+                let dryness = physics::leaf_dryness(new_t, rh, pressure);
+                self.thirst[i] = open_water.max(
+                    rho_air * p.evaporation_coefficient * speed * physics::WATER_TO_AIR * dryness,
+                );
                 self.land
                     .note_losses(i, rate, open_water - self.precipitation[i], dt);
             }
@@ -1486,6 +1498,7 @@ pub fn spin_up(
         } else {
             if !coarse_ocean {
                 fine.glaciers.copy_from(i, &coarse.glaciers, ki);
+                fine.thirst[i] = coarse.thirst[ki];
             }
         }
         fine.wind[i] = coarse.wind[ki];

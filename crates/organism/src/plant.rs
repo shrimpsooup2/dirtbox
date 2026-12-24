@@ -28,7 +28,9 @@ pub struct PlantGenome {
     pub temp_tolerance: f32,
     /// How far below freezing its tissues survive, K.
     pub frost_hardiness: f32,
-    /// 0–1: keeps working in dry soil, but grows slower at best.
+    /// 0–1: how hard its vessels and leaves can pull on water before they
+    /// fail (see [`crate::water::breaking_tension`]). Tough tissue grows slower
+    /// at best, and its wood is denser.
     pub drought_tolerance: f32,
     /// 0–1: hosts nitrogen-fixing partners in its roots (costs sugar).
     pub nitrogen_fixing: f32,
@@ -38,7 +40,51 @@ pub struct PlantGenome {
     /// peaks either side of it and reflect the rest (Earth's plants: 550 nm,
     /// absorbing blue and red and looking green).
     pub pigment: f32,
+    /// Depth above which 95% of the roots lie, m. Deep roots reach water that
+    /// others can't, but cost more and find fewer nutrients.
+    pub root_depth: f32,
+    /// Water stored in fleshy leaves and stems, kg per m² of leaf. The tissue
+    /// that holds it costs carbon.
+    pub succulence: f32,
+    /// 0–1: how much of its CO₂ it concentrates before use (C4). This saves
+    /// water and stops the waste that heat brings, but costs energy.
+    pub concentrates: f32,
+    /// 0–1: how much of its CO₂ it takes in at night (CAM), when the air is
+    /// moist. It can hold only as much as its water stores have room for.
+    pub night_breathing: f32,
+    /// 0–1: air channels that let roots breathe in waterlogged ground. They
+    /// cost upkeep, and such roots draw less water from dry soil.
+    pub air_channels: f32,
+    /// Salt in the water that it can live with, g/kg. Keeping salt out costs
+    /// upkeep, whether there is any or not.
+    pub salt_tolerance: f32,
+    /// 0–1: how well its seeds float. Water carries them far, but the float
+    /// takes the place of food for the seedling.
+    pub buoyancy: f32,
 }
+
+/// A kind of plant to sow: its name, and what grows its genome.
+pub type Kind = (&'static str, fn() -> PlantGenome);
+
+/// The kinds of plants that can be sown by hand.
+pub const KINDS: [Kind; 11] = [
+    ("moss", PlantGenome::moss),
+    ("grass", PlantGenome::grass),
+    ("savanna grass", PlantGenome::savanna_grass),
+    ("tree", PlantGenome::tree),
+    ("conifer", PlantGenome::conifer),
+    ("acacia", PlantGenome::acacia),
+    ("olive", PlantGenome::olive),
+    ("reed", PlantGenome::reed),
+    ("mangrove", PlantGenome::mangrove),
+    ("saltwort", PlantGenome::saltwort),
+    ("cactus", PlantGenome::cactus),
+];
+
+/// Largest values of the genes that aren't shares.
+const DEEPEST_ROOTS: f32 = 40.0;
+const FLESHIEST: f32 = 20.0;
+const SALTIEST: f32 = 150.0;
 
 impl PlantGenome {
     /// The first multicellular producer, built from a colony-forming
@@ -62,6 +108,13 @@ impl PlantGenome {
                 .min(1.0),
             land: if on_land { 0.3 } else { 0.0 },
             pigment: g.pigment.min(OXYGENIC_RED_LIMIT_NM as f32 - 50.0),
+            root_depth: 0.02,
+            succulence: 0.0,
+            concentrates: 0.0,
+            night_breathing: 0.0,
+            air_channels: 0.0,
+            salt_tolerance: g.salinity.clamp(0.0, SALTIEST),
+            buoyancy: 0.0,
         }
     }
 
@@ -84,6 +137,13 @@ impl PlantGenome {
             nitrogen_fixing: 0.4,
             land: 0.9,
             pigment: 550.0,
+            root_depth: 0.05,
+            succulence: 0.0,
+            concentrates: 0.0,
+            night_breathing: 0.0,
+            air_channels: 0.0,
+            salt_tolerance: 2.0,
+            buoyancy: 0.0,
         }
     }
 
@@ -105,6 +165,13 @@ impl PlantGenome {
             nitrogen_fixing: 0.0,
             land: 1.0,
             pigment: 550.0,
+            root_depth: 0.6,
+            succulence: 0.0,
+            concentrates: 0.0,
+            night_breathing: 0.0,
+            air_channels: 0.0,
+            salt_tolerance: 2.0,
+            buoyancy: 0.0,
         }
     }
 
@@ -116,7 +183,7 @@ impl PlantGenome {
             root_share: 0.25,
             wood_share: 0.45,
             seed_share: 0.1,
-            seed_mass: 5e-3,
+            seed_mass: 0.02,
             dispersal: 0.15,
             deciduous: 0.2,
             temp_optimum: 297.0,
@@ -126,7 +193,179 @@ impl PlantGenome {
             nitrogen_fixing: 0.0,
             land: 1.0,
             pigment: 550.0,
+            root_depth: 2.5,
+            succulence: 0.0,
+            concentrates: 0.0,
+            night_breathing: 0.0,
+            air_channels: 0.0,
+            salt_tolerance: 2.0,
+            buoyancy: 0.0,
         }
+    }
+
+    /// A grass of hot, bright country, which concentrates its CO₂.
+    pub fn savanna_grass() -> Self {
+        PlantGenome {
+            max_height: 1.0,
+            temp_optimum: 300.0,
+            frost_hardiness: 5.0,
+            root_depth: 0.8,
+            concentrates: 1.0,
+            ..Self::grass()
+        }
+    }
+
+    /// A conifer of cold forests: evergreen needles that stand hard frost.
+    pub fn conifer() -> Self {
+        PlantGenome {
+            max_height: 22.0,
+            seed_mass: 5e-3,
+            temp_optimum: 287.0,
+            temp_tolerance: 10.0,
+            frost_hardiness: 45.0,
+            deciduous: 0.0,
+            drought_tolerance: 0.4,
+            root_depth: 1.2,
+            ..Self::tree()
+        }
+    }
+
+    /// A thorn tree of dry woodland and savanna: deep roots, tough vessels and
+    /// leaves that it sheds in the dry season.
+    pub fn acacia() -> Self {
+        PlantGenome {
+            max_height: 10.0,
+            seed_mass: 0.01,
+            temp_optimum: 300.0,
+            frost_hardiness: 5.0,
+            deciduous: 0.8,
+            drought_tolerance: 0.6,
+            nitrogen_fixing: 0.3,
+            root_depth: 4.0,
+            ..Self::tree()
+        }
+    }
+
+    /// An olive-like tree of dry country with some rain in every season or a
+    /// mild wet winter: small, tough evergreen leaves.
+    pub fn olive() -> Self {
+        PlantGenome {
+            max_height: 12.0,
+            seed_mass: 0.01,
+            temp_optimum: 296.0,
+            temp_tolerance: 10.0,
+            frost_hardiness: 10.0,
+            deciduous: 0.0,
+            drought_tolerance: 0.7,
+            root_depth: 2.5,
+            ..Self::tree()
+        }
+    }
+
+    /// A reed of marshes and lake shores.
+    pub fn reed() -> Self {
+        PlantGenome {
+            max_height: 2.5,
+            wood_share: 0.2,
+            seed_mass: 5e-5,
+            drought_tolerance: 0.2,
+            root_depth: 0.5,
+            air_channels: 0.9,
+            salt_tolerance: 8.0,
+            buoyancy: 0.6,
+            ..Self::grass()
+        }
+    }
+
+    /// A mangrove: a tree of warm tidal shores.
+    pub fn mangrove() -> Self {
+        PlantGenome {
+            max_height: 12.0,
+            seed_mass: 0.03,
+            temp_optimum: 299.0,
+            frost_hardiness: 1.0,
+            drought_tolerance: 0.6,
+            root_depth: 0.6,
+            air_channels: 0.9,
+            salt_tolerance: 45.0,
+            buoyancy: 0.9,
+            deciduous: 0.0,
+            ..Self::tree()
+        }
+    }
+
+    /// A saltwort: a small fleshy herb of salt marshes and salt-lake shores.
+    pub fn saltwort() -> Self {
+        PlantGenome {
+            max_height: 0.3,
+            seed_mass: 2e-5,
+            drought_tolerance: 0.9,
+            root_depth: 0.3,
+            succulence: 1.0,
+            air_channels: 0.6,
+            salt_tolerance: 80.0,
+            buoyancy: 0.5,
+            ..Self::grass()
+        }
+    }
+
+    /// A cactus-like plant of seasonal deserts.
+    pub fn cactus() -> Self {
+        PlantGenome {
+            max_height: 2.0,
+            leaf_share: 0.5,
+            root_share: 0.2,
+            wood_share: 0.3,
+            seed_mass: 1e-4,
+            deciduous: 0.0,
+            temp_optimum: 299.0,
+            temp_tolerance: 11.0,
+            frost_hardiness: 5.0,
+            drought_tolerance: 0.6,
+            root_depth: 0.3,
+            succulence: 8.0,
+            night_breathing: 1.0,
+            ..Self::grass()
+        }
+    }
+
+    /// Kinds of plants that cover today's Earth between them.
+    pub fn modern() -> Vec<Self> {
+        KINDS.iter().map(|(_, plant)| plant()).collect()
+    }
+
+    /// The kind of plant with this name in [`KINDS`].
+    pub fn named(name: &str) -> Option<Self> {
+        KINDS
+            .iter()
+            .find(|(kind, _)| *kind == name)
+            .map(|(_, plant)| plant())
+    }
+
+    /// Shares of its photosynthesis that run the common way (C3), concentrate
+    /// CO₂ (C4) and take it in at night (CAM); they sum to 1.
+    pub fn pathways(&self) -> [f64; 3] {
+        let (c4, cam) = (self.concentrates as f64, self.night_breathing as f64);
+        let special = c4 + cam;
+        if special > 1.0 {
+            [0.0, c4 / special, cam / special]
+        } else {
+            [1.0 - special, c4, cam]
+        }
+    }
+
+    /// Shares of the fine roots in topsoil `top` m thick and in the soil below
+    /// it, down to `bottom` m. Roots thin out exponentially with depth
+    /// (Jackson et al. 1996).
+    pub fn root_layers(&self, top: f64, bottom: f64) -> [f64; 2] {
+        // e^(−3) = 5% lie below `root_depth`.
+        let below = |z: f64| (-3.0 * z / self.root_depth.max(1e-3) as f64).exp();
+        let under = if bottom > top {
+            below(top) - below(bottom)
+        } else {
+            0.0
+        };
+        [1.0 - below(top), under]
     }
 
     /// Allocation weights normalised to sum to 1: (leaf, root, wood).
@@ -153,7 +392,14 @@ impl PlantGenome {
                 + (self.deciduous - o.deciduous).abs()
                 + (self.drought_tolerance - o.drought_tolerance).abs()
                 + (self.nitrogen_fixing - o.nitrogen_fixing).abs()
+                + (self.concentrates - o.concentrates).abs()
+                + (self.night_breathing - o.night_breathing).abs()
+                + (self.air_channels - o.air_channels).abs()
+                + 0.5 * (self.buoyancy - o.buoyancy).abs()
                 + 2.0 * (self.land - o.land).abs()) as f64
+            + 0.3 * ln(self.root_depth, o.root_depth)
+            + 0.5 * ln(self.succulence + 0.3, o.succulence + 0.3)
+            + 0.5 * ln(self.salt_tolerance + 5.0, o.salt_tolerance + 5.0)
             + ((self.temp_optimum - o.temp_optimum).abs() / 10.0) as f64
             + ((self.temp_tolerance - o.temp_tolerance).abs() / 10.0) as f64
             + ((self.frost_hardiness - o.frost_hardiness).abs() / 10.0) as f64
@@ -169,7 +415,11 @@ impl PlantGenome {
             let unit = |v: f32, rng: &mut Rng| (v + n(rng, 0.06)).clamp(0.0, 1.0);
             let logn =
                 |v: f32, rng: &mut Rng, sd: f64| (v as f64 * (rng.normal() * sd).exp()) as f32;
-            match rng.below(14) {
+            // Grows or shrinks by a share of itself, and can start from nothing.
+            let from_nothing = |v: f32, floor: f32, rng: &mut Rng| {
+                ((v + floor) as f64 * (rng.normal() * 0.35).exp()) as f32 - floor
+            };
+            match rng.below(21) {
                 0 | 1 => g.max_height = logn(g.max_height, rng, 0.25).clamp(0.003, 120.0),
                 2 => g.leaf_share = unit(g.leaf_share, rng).max(0.02),
                 3 => g.root_share = unit(g.root_share, rng).max(0.02),
@@ -194,7 +444,19 @@ impl PlantGenome {
                         g.nitrogen_fixing = unit(g.nitrogen_fixing, rng);
                     }
                 }
-                _ => g.land = unit(g.land, rng),
+                13 => g.land = unit(g.land, rng),
+                14 => {
+                    g.root_depth = logn(g.root_depth, rng, 0.35).clamp(0.005, DEEPEST_ROOTS);
+                }
+                15 => g.succulence = from_nothing(g.succulence, 0.3, rng).clamp(0.0, FLESHIEST),
+                16 => g.concentrates = (g.concentrates + n(rng, 0.15)).clamp(0.0, 1.0),
+                17 => g.night_breathing = (g.night_breathing + n(rng, 0.15)).clamp(0.0, 1.0),
+                18 => g.air_channels = (g.air_channels + n(rng, 0.12)).clamp(0.0, 1.0),
+                19 => {
+                    g.salt_tolerance =
+                        from_nothing(g.salt_tolerance, 4.0, rng).clamp(0.0, SALTIEST);
+                }
+                _ => g.buoyancy = (g.buoyancy + n(rng, 0.12)).clamp(0.0, 1.0),
             }
         }
         g
@@ -202,34 +464,18 @@ impl PlantGenome {
 
     /// Everyday name for the growth form.
     pub fn form(&self) -> GrowthForm {
-        GrowthForm::of(self.max_height as f64, self.land as f64)
-    }
-}
-
-/// Broad growth forms, by height and habitat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GrowthForm {
-    Seaweed,
-    Crust,
-    Herb,
-    Shrub,
-    Tree,
-}
-
-impl GrowthForm {
-    pub const ALL: [GrowthForm; 5] = [
-        GrowthForm::Seaweed,
-        GrowthForm::Crust,
-        GrowthForm::Herb,
-        GrowthForm::Shrub,
-        GrowthForm::Tree,
-    ];
-
-    pub fn of(height: f64, land: f64) -> Self {
-        if land < 0.5 {
+        let height = self.max_height;
+        let woody = self.allocation().2 >= 0.25;
+        if self.land < 0.5 {
             GrowthForm::Seaweed
         } else if height < 0.05 {
             GrowthForm::Crust
+        } else if self.succulence >= 2.0 {
+            GrowthForm::Succulent
+        } else if self.air_channels >= 0.5 && woody && self.salt_tolerance >= 15.0 {
+            GrowthForm::Mangrove
+        } else if self.air_channels >= 0.5 && !woody && height < 6.0 {
+            GrowthForm::Reed
         } else if height < 1.5 {
             GrowthForm::Herb
         } else if height < 6.0 {
@@ -238,14 +484,46 @@ impl GrowthForm {
             GrowthForm::Tree
         }
     }
+}
+
+/// Broad growth forms, by height, habitat and dealings with water.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrowthForm {
+    Seaweed,
+    Crust,
+    Herb,
+    Shrub,
+    Tree,
+    Reed,
+    Mangrove,
+    Succulent,
+}
+
+/// Number of [`GrowthForm`]s.
+pub const FORMS: usize = GrowthForm::ALL.len();
+
+impl GrowthForm {
+    pub const ALL: [GrowthForm; 8] = [
+        GrowthForm::Seaweed,
+        GrowthForm::Crust,
+        GrowthForm::Herb,
+        GrowthForm::Shrub,
+        GrowthForm::Tree,
+        GrowthForm::Reed,
+        GrowthForm::Mangrove,
+        GrowthForm::Succulent,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            GrowthForm::Seaweed => "Seaweeds",
+            GrowthForm::Seaweed => "Seaweeds and water plants",
             GrowthForm::Crust => "Mosses and crusts",
             GrowthForm::Herb => "Herbs and grasses",
             GrowthForm::Shrub => "Shrubs",
             GrowthForm::Tree => "Trees",
+            GrowthForm::Reed => "Reeds and rushes",
+            GrowthForm::Mangrove => "Mangroves",
+            GrowthForm::Succulent => "Succulents",
         }
     }
 }
@@ -265,6 +543,10 @@ mod tests {
             let (l, r, w) = g.allocation();
             assert!((l + r + w - 1.0).abs() < 1e-9 && l > 0.0);
             assert!((0.0..=1.0).contains(&g.land));
+            assert!((0.005..=DEEPEST_ROOTS).contains(&g.root_depth));
+            assert!((0.0..=FLESHIEST).contains(&g.succulence));
+            assert!((0.0..=SALTIEST).contains(&g.salt_tolerance));
+            assert!((g.pathways().iter().sum::<f64>() - 1.0).abs() < 1e-9);
         }
         assert!(g.distance(&PlantGenome::grass()) > 0.0);
         assert_eq!(g.distance(&g), 0.0);
@@ -279,5 +561,8 @@ mod tests {
         assert!(p.max_height < 0.1);
         assert_eq!(PlantGenome::tree().form(), GrowthForm::Tree);
         assert_eq!(PlantGenome::moss().form(), GrowthForm::Crust);
+        assert_eq!(PlantGenome::reed().form(), GrowthForm::Reed);
+        assert_eq!(PlantGenome::mangrove().form(), GrowthForm::Mangrove);
+        assert_eq!(PlantGenome::cactus().form(), GrowthForm::Succulent);
     }
 }

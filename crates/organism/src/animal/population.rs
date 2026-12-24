@@ -16,7 +16,8 @@ use dirtbox_planet::{PlanetParams, Terrain};
 use super::body::{COMPONENTS, FoodKind, Medium, PROTEIN, PROTEIN_C_PER_N, Physiology};
 use super::genome::AnimalGenome;
 use super::individual::{Animal, Brood, Conditions, Death};
-use crate::vegetation::{P_PER_N, Vegetation};
+use crate::growth::P_PER_N;
+use crate::vegetation::Vegetation;
 
 const ANIMAL_DOMAIN: u64 = 0xA41A;
 const INTRODUCE_DOMAIN: u64 = 0x1A7D;

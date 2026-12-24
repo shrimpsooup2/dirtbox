@@ -49,7 +49,10 @@ COMMANDS:
                    --structural <x>     structural-mutation multiplier (default 1)
                    --until <milestone>  stop at a milestone, e.g. oxygenic, 'oxygen in', phago
                    --report-years <y>   print a line every y planet years (default 5)
-                   --plants <kind>      plant moss, grass, tree or mix on all land at the start
+                   --plants <kinds>     plant these on all land at the start: mix (every kind), or
+                                        a list from moss, grass, savanna grass, tree, conifer,
+                                        acacia, olive, reed, mangrove, saltwort,
+                                        cactus
                    --time-lapse <x>     plant years per planet year (default 20)
                    --animals <kind>     release grazer, browser or filter animals
                    --animal-count <n>   how many to release (default 200)

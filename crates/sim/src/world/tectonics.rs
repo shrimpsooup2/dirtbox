@@ -222,6 +222,7 @@ impl World {
             );
             let old = std::mem::replace(&mut s.climate, settled);
             s.climate.canopy = old.canopy;
+            s.climate.roots = old.roots;
             s.climate.salt.keep_seas(&old.salt);
         }
         s.geology.as_mut().unwrap().quakes_logged = quakes;

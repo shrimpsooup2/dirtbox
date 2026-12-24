@@ -5,11 +5,14 @@
 
 pub mod animal;
 pub mod dead;
+mod growth;
+pub mod places;
 pub mod plant;
 pub mod vegetation;
+pub mod water;
 
 pub use dead::Dead;
-pub use plant::{GrowthForm, PlantGenome};
-pub use vegetation::{
-    COHORTS, Cohort, P_PER_N, SLA, Vegetation, VegetationParams, VegetationStats,
-};
+pub use growth::{P_PER_N, SLA};
+pub use places::{PLACES, Place, Site};
+pub use plant::{FORMS, GrowthForm, KINDS, PlantGenome};
+pub use vegetation::{BARE, COHORTS, Cohort, Vegetation, VegetationParams, VegetationStats};

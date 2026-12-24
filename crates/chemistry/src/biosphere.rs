@@ -64,11 +64,12 @@ const H2_ESCAPE_DAYS: f64 = 30.0;
 /// Gas exchange across the sea surface, m per day.
 const PISTON_VELOCITY: f64 = 4.0;
 /// Runoff that would carry off what the ground holds, kg m⁻²: nitrogen that
-/// roots can reach, phosphorus (which clings to clay, so that natural rivers
-/// carry only some 10 mg m⁻³), dissolved organics (natural rivers bring the
-/// sea about 2 g of carbon a year from each m² of land), and microbes.
-const HOLDS_NITROGEN: f64 = 2.0e4;
-const HOLDS_PHOSPHORUS: f64 = 3.0e5;
+/// roots can reach (most of it in humus, so that natural rivers carry about
+/// 1 g m⁻³), phosphorus (which clings to clay, so that they carry only some
+/// 10 mg m⁻³), dissolved organics (natural rivers bring the sea about 2 g of
+/// carbon a year from each m² of land), and microbes.
+const HOLDS_NITROGEN: f64 = 7.0e4;
+const HOLDS_PHOSPHORUS: f64 = 7.5e5;
 const HOLDS_ORGANICS: f64 = 1.0e3;
 const HOLDS_MICROBES: f64 = 1.0e6;
 /// Methane lifetime in today's air, years (much longer without oxygen).
@@ -685,9 +686,11 @@ impl Biosphere {
                     p[NIT] = 0.01;
                 } else {
                     // An oxygenated world is assumed to have soils built by a
-                    // long history of life.
-                    p[PHOS] = 0.2;
-                    p[NIT] = 3.0;
+                    // long history of life. This is the part that comes round
+                    // within a century: about a fifth of the 52 mol of
+                    // nitrogen in Earth's soils (Post et al. 1985).
+                    p[PHOS] = 0.5;
+                    p[NIT] = 10.0;
                 }
                 p
             })
@@ -799,10 +802,11 @@ impl Biosphere {
         &mut self.layers[0].pools
     }
 
-    /// The same for soil and for waterlogged ground; roots reach both.
-    pub fn ground_mut(&mut self) -> (&mut [[f64; POOLS]], &mut [[f64; POOLS]]) {
-        let [ground, marsh, ..] = &mut self.layers;
-        (&mut ground.pools, &mut marsh.pools)
+    /// The same for each of the habitats that plants root in: soil (or the
+    /// sea), waterlogged ground and the surface water of lakes.
+    pub fn rooted_mut(&mut self) -> [&mut [[f64; POOLS]]; 3] {
+        let [ground, marsh, lake, _] = &mut self.layers;
+        [&mut ground.pools, &mut marsh.pools, &mut lake.pools]
     }
 
     /// Starlight at each cell's surface in the last step (daily mean, all

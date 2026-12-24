@@ -6,7 +6,8 @@
 //! which rots hundreds of times slower still, taking its nitrogen and phosphorus
 //! with it (Clymo 1984). Peat that falls dry rots away in decades.
 
-use crate::vegetation::LITTER_DECAY;
+use crate::growth::LITTER_DECAY;
+use crate::places::Place;
 
 /// How much slower litter rots under water.
 const SLOWER_WET: f64 = 0.3;
@@ -27,6 +28,9 @@ pub struct Dead {
     /// Carbon and nitrogen in the litter in bogs and marshes.
     pub bog: f64,
     pub bog_n: f64,
+    /// Carbon and nitrogen in the litter on lake beds.
+    pub drowned: f64,
+    pub drowned_n: f64,
     /// Carbon and nitrogen in peat.
     pub peat: f64,
     pub peat_n: f64,
@@ -45,15 +49,18 @@ pub struct Rotted {
     /// In waterlogged ground.
     pub wet: f64,
     pub wet_n: f64,
+    /// On lake beds.
+    pub under: f64,
+    pub under_n: f64,
 }
 
 impl Dead {
     pub fn carbon(&self) -> f64 {
-        self.litter + self.bog + self.peat
+        self.litter + self.bog + self.drowned + self.peat
     }
 
     pub fn nitrogen(&self) -> f64 {
-        self.litter_n + self.bog_n + self.peat_n
+        self.litter_n + self.bog_n + self.drowned_n + self.peat_n
     }
 
     /// Thickness of the peat where there is any, m.
@@ -63,6 +70,17 @@ impl Dead {
         } else {
             0.0
         }
+    }
+
+    /// Dead matter falls where the plant stood, mol m⁻².
+    pub fn fall_in(&mut self, place: Place, carbon: f64, nitrogen: f64) {
+        let (c, n) = match place {
+            Place::Ground | Place::Shore => (&mut self.litter, &mut self.litter_n),
+            Place::Marsh => (&mut self.bog, &mut self.bog_n),
+            Place::Shallows => (&mut self.drowned, &mut self.drowned_n),
+        };
+        *c += carbon;
+        *n += nitrogen;
     }
 
     /// Dead matter falls evenly on wet and dry ground.
@@ -152,6 +170,12 @@ impl Dead {
         }
         self.peat += c * sinks;
         self.peat_n += n * sinks;
+
+        let gone = 1.0 - (-rots).exp();
+        out.under = self.drowned * gone;
+        out.under_n = self.drowned_n * gone;
+        self.drowned -= out.under;
+        self.drowned_n -= out.under_n;
         out
     }
 }
