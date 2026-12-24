@@ -13,7 +13,7 @@ use dirtbox_planet::stars::{
     ANOXYGENIC_RED_LIMIT_NM, BANDS, OXYGENIC_RED_LIMIT_NM, band_centre, pigment_bands,
 };
 
-use crate::genome::{Genome, MODULE_COUNT, Module};
+use crate::genome::{Genome, MODULE_COUNT, Module, salt_scale};
 use crate::registry::{EMPTY, Registry, StrainId};
 
 /// Strain slots per cell (design §6.1: K).
@@ -78,7 +78,7 @@ const K_REDUCTANT: f64 = 0.01;
 const K_O2: f64 = 0.05;
 const K_PREY: f64 = 0.005;
 /// Phototroph biomass that absorbs 63% of the light, mol C m⁻².
-const SHADING_BIOMASS: f64 = 0.05;
+pub const SHADING_BIOMASS: f64 = 0.05;
 /// Best-case photosynthesis: ~10 photons per CO₂ at ~0.22 MJ per mol of
 /// photons, mol C per J of usable light.
 const QUANTUM_YIELD: f64 = 4.5e-7;
@@ -106,11 +106,31 @@ const MUTATION_REF: f64 = 1.0e-3;
 /// What a cell offers its microbes this step.
 #[derive(Clone, Copy, Debug)]
 pub struct CellEnv {
-    pub ocean: bool,
-    /// Water temperature in the ocean (liquid under ice), ground temperature on land, K.
+    /// Share of dead cells' nutrients, and of their carbon, that sinks out of
+    /// this layer of water.
+    pub sinks: f64,
+    pub sinks_carbon: f64,
+    /// Depth of the water, relative to the sea's mixed layer: food for the
+    /// taking per litre is what cells feel, not per m². 1 in soil.
+    pub column: f64,
+    /// Salt in the water, g/kg.
+    pub salinity: f64,
+    /// Share of the place where its water meets water of another salinity
+    /// (estuaries, salt-sprayed shores), and that other salinity, g/kg.
+    pub brackish: f64,
+    pub meets: f64,
+    /// Light that the water itself takes, as an optical depth.
+    pub murk: f64,
+    /// Whether what lives on light here does so in a film on top of mud, so
+    /// that its oxygen goes to the air and not to what lives below.
+    pub film: bool,
+    /// Water temperature (liquid under ice), or ground temperature on land, K.
     pub temperature: f64,
-    /// 1 in water; soil moisture on land (0 when frozen solid).
+    /// 1 in water; soil moisture on land.
     pub wetness: f64,
+    /// Pace of life: 1, or next to nothing in ice, which keeps cells as they
+    /// are rather than killing them.
+    pub pace: f64,
     /// Starlight reaching the surface, all wavelengths, W m⁻² (daily mean).
     pub light: f64,
     /// Share of that light (relative to the top of the atmosphere) in each
@@ -118,8 +138,11 @@ pub struct CellEnv {
     pub bands: [f64; BANDS],
     /// Hydrothermal vent strength; at 1, warm water covers half the cell.
     pub vent: f64,
-    /// Oxygen relative to water saturated with today's air (land: air).
+    /// Oxygen relative to water saturated with today's air (land: air), and
+    /// the share of the place that it reaches: all of it where water or air is
+    /// stirred, but only the top of still mud.
     pub oxygen: f64,
+    pub oxic: f64,
     /// CO₂ limitation of carbon fixation, 0–1.
     pub co2_factor: f64,
     /// Step length, s.
@@ -140,11 +163,14 @@ pub struct Spawn {
 pub struct CellExchange {
     /// Methane released, mol m⁻².
     pub ch4: f64,
+    /// Oxygen that went straight to the air, mol m⁻².
+    pub o2: f64,
     /// Nitrogen fixed from N₂, mol N m⁻².
     pub n_fixed: f64,
-    /// Nutrients sunk to the deep ocean, mol m⁻².
+    /// Nutrients and carbon that sank out of the layer, mol m⁻².
     pub export_n: f64,
     pub export_p: f64,
+    pub export_c: f64,
     /// Carbon fixed by autotrophs, mol C m⁻² (for productivity stats).
     pub fixed: f64,
     pub spawns: Vec<Spawn>,
@@ -176,6 +202,48 @@ pub fn thermal_fitness(g: &Genome, env: &CellEnv) -> f64 {
     (peak * ((1.0 - hot) * ambient + hot * gradient)).min(1.0)
 }
 
+/// Spread of the salinities that a cell balanced for one of them can bear, on
+/// [`salt_scale`].
+const SALT_TOLERANCE: f64 = 0.5;
+/// Water this salty, g/kg, is too dry for any cell.
+const DEAD_SALT: f64 = 380.0;
+
+/// How well a genome copes with the salt where it lives, 0–1. Where fresh and
+/// salty water meet, every salinity between them is to be found somewhere.
+pub fn salt_fitness(g: &Genome, env: &CellEnv) -> f64 {
+    let made_for = g.salinity as f64;
+    let copes = |salt: f64| {
+        let fits = gaussian(salt_scale(salt), salt_scale(made_for), SALT_TOLERANCE);
+        // Brine holds on to its water: everyone in it is slow.
+        fits * (1.0 - salt / DEAD_SALT).max(0.0)
+    };
+    let (here, there) = (env.salinity, env.meets);
+    let between = copes(made_for.clamp(here.min(there), here.max(there)));
+    (1.0 - env.brackish) * copes(here) + env.brackish * between
+}
+
+/// How well a genome suits water of a temperature (K) and salinity (g/kg)
+/// that are the same everywhere, 0–1.
+pub fn suits(g: &Genome, temperature: f64, salinity: f64) -> f64 {
+    gaussian(temperature, g.temp_optimum as f64, g.temp_tolerance as f64)
+        * gaussian(
+            salt_scale(salinity),
+            salt_scale(g.salinity as f64),
+            SALT_TOLERANCE,
+        )
+}
+
+/// Oxygen in water in balance with today's air (0.2095 atm), mol m⁻³, at
+/// `celsius` °C and `salinity` g/kg (Weiss 1970). Warm and salty water holds
+/// less.
+pub fn oxygen_solubility(celsius: f64, salinity: f64) -> f64 {
+    let t = (celsius.clamp(-2.0, 100.0) + 273.15) / 100.0;
+    let ln = -173.4292 + 249.6339 / t + 143.3483 * t.ln() - 21.8492 * t
+        + salinity * (-0.033096 + 0.014259 * t - 0.0017 * t * t);
+    // From mL of gas per litre.
+    ln.exp() * 0.04466
+}
+
 /// Oxygen stress on a strain, 0–1.
 pub fn oxygen_stress(g: &Genome, oxygen: f64) -> f64 {
     let x = oxygen.max(0.0);
@@ -190,6 +258,8 @@ fn upkeep(g: &Genome) -> f64 {
         + 0.4 * g.toxin as f64
         + 0.15 * g.differentiation as f64
         + 0.1 * (g.module_count().saturating_sub(1)) as f64
+        // Holding water against salt, relative to the sea's.
+        + (g.salinity as f64 - 35.0) / 350.0
         + if g.complex { 0.1 } else { 0.0 }
 }
 
@@ -264,11 +334,11 @@ pub fn step_cell(
     // --- Conditions each strain feels -----------------------------------
     for &s in &live {
         let g = genome(s);
-        let fit = thermal_fitness(g, env);
-        let stress = oxygen_stress(g, env.oxygen);
+        let fit = thermal_fitness(g, env) * salt_fitness(g, env);
+        let stress = env.oxic * oxygen_stress(g, env.oxygen);
         w[s].comfort = (fit / 0.3).min(1.0);
         w[s].stress_o2 = stress;
-        w[s].activity = fit * env.wetness * (1.0 - stress);
+        w[s].activity = fit * env.wetness * env.pace * (1.0 - stress);
     }
 
     // --- Light, band by band -----------------------------------------------
@@ -305,8 +375,10 @@ pub fn step_cell(
             if total <= 0.0 {
                 continue;
             }
-            let absorbed =
-                env.light * env.dt * env.bands[b] * (1.0 - (-total / SHADING_BIOMASS).exp());
+            // Cells and the water around them share out the light.
+            let cells = total / SHADING_BIOMASS;
+            let all = cells + env.murk;
+            let absorbed = env.light * env.dt * env.bands[b] * (1.0 - (-all).exp()) * (cells / all);
             let photons = band_centre(b) / 550.0;
             for &s in &live {
                 for k in 0..2 {
@@ -319,7 +391,8 @@ pub fn step_cell(
     // --- Potential reaction extents -------------------------------------
     let sat = |x: f64, k: f64| x.max(0.0) / (x.max(0.0) + k);
     let o2_avail = pools[O2].max(0.0);
-    let oxic_share = sat(o2_avail, K_O2);
+    let column = env.column;
+    let oxic_share = sat(o2_avail, K_O2 * column);
     for &s in &live {
         let g = genome(s);
         let b = bio[s];
@@ -327,7 +400,7 @@ pub fn step_cell(
         if a <= 0.0 {
             continue;
         }
-        let affinity = 1.0 + 2.0 * g.motility as f64;
+        let affinity = (1.0 + 2.0 * g.motility as f64) / column;
         let speed = (g.size as f64).powf(-0.25) * a * b * days;
         let e = |m: Module| g.efficiency(m) * allocation(g, m);
         if g.has(Module::Fermentation) {
@@ -395,7 +468,7 @@ pub fn step_cell(
             // Specialised cells (heterocysts) keep oxygen away from nitrogenase,
             // best when the cells stick together.
             let shielded = 0.8 * g.differentiation as f64 * (0.3 + 0.7 * g.adhesion as f64);
-            let inhibition = env.oxygen / (env.oxygen + 0.05)
+            let inhibition = env.oxic * env.oxygen / (env.oxygen + 0.05)
                 * (1.0 - 0.7 * g.oxygen_tolerance as f64)
                 * (1.0 - shielded);
             w[s].fixing = e(Module::NitrogenFixation) * (1.0 - inhibition).max(0.0);
@@ -481,13 +554,17 @@ pub fn step_cell(
         pools[OM] -= x.ferment + x.aerobic;
         pools[H2] += x.ferment * (1.0 - Y_FERMENT) * H2_PER_FERMENT - x.methanogen;
         pools[RED] -= x.chemo + x.anoxygenic;
-        pools[O2] += x.oxygenic - x.aerobic * (1.0 - Y_AEROBIC) - x.chemo * x.chemo_oxic;
+        pools[O2] -= x.aerobic * (1.0 - Y_AEROBIC) + x.chemo * x.chemo_oxic;
+        if in_film(genome(s), env) {
+            out.o2 += x.oxygenic;
+        } else {
+            pools[O2] += x.oxygenic;
+        }
         let fixed_c = x.methanogen * Y_METHANOGEN + x.chemo * y_chemo + x.anoxygenic + x.oxygenic;
         pools[CO2] += (x.ferment + x.aerobic) * 1.0 - x.methanogen * 0.25 - fixed_c
-            // what upkeep burns goes back as CO₂
-            + (x.growth - gained)
             // heterotrophs: the carbon they assimilated is not respired
             - (x.ferment * Y_FERMENT + x.aerobic * Y_AEROBIC);
+        burn(pools, &mut out, in_film(genome(s), env), x.growth - gained);
         out.ch4 += x.methanogen * 0.25;
         out.fixed += fixed_c;
 
@@ -510,12 +587,12 @@ pub fn step_cell(
         let prey_total: f64 = live
             .iter()
             .filter(|&&j| j != i)
-            .map(|&j| edibility(g, genome(j)) * bio[j])
+            .map(|&j| edibility(g, genome(j)) * meets(g, genome(j), env) * bio[j])
             .sum();
         if prey_total <= 0.0 {
             continue;
         }
-        let affinity = 1.0 + 2.0 * g.motility as f64;
+        let affinity = (1.0 + 2.0 * g.motility as f64) / column;
         let intake = MU_PHAGO
             * g.efficiency(Module::Phagocytosis)
             * allocation(g, Module::Phagocytosis)
@@ -527,7 +604,8 @@ pub fn step_cell(
             / Y_PHAGO;
         for &j in &live {
             if j != i {
-                let share = edibility(g, genome(j)) * bio[j] / prey_total;
+                let prey = genome(j);
+                let share = edibility(g, prey) * meets(g, prey, env) * bio[j] / prey_total;
                 eaten[i][j] = intake * share;
                 loss[j] += intake * share;
             }
@@ -551,8 +629,8 @@ pub fn step_cell(
         }
         let gained = total * Y_PHAGO / upkeep(genome(i));
         bio[i] += gained;
-        pools[CO2] += total - gained;
-        release(pools, &mut out, env.ocean, total - gained);
+        burn(pools, &mut out, in_film(genome(i), env), total - gained);
+        release(pools, &mut out, env.sinks, total - gained);
         // Endosymbiosis: now and then, a meal stays on as a partner.
         let p = rates.endosymbiosis * env.geologic_years * (total / bio[i]).min(1.0);
         if p > 0.0 && rng.chance(1.0 - (-p).exp()) {
@@ -590,14 +668,19 @@ pub fn step_cell(
                 * (1.0 - 0.6 * g.adhesion as f64)
             + OXYGEN_DEATH * x.stress_o2 * (1.0 - 0.5 * dormancy)
             + TOXIN_DEATH * poison;
-        let upkeep_rate =
-            MAINTENANCE * (1.0 + g.motility as f64) * (1.0 - 0.8 * dormancy * (1.0 - x.comfort));
+        let death = death * env.pace;
+        let upkeep_rate = MAINTENANCE
+            * env.pace
+            * (1.0 + g.motility as f64)
+            * (1.0 - 0.8 * dormancy * (1.0 - x.comfort));
         let dead = bio[s] * (1.0 - (-death * days).exp());
         let burned = (bio[s] - dead) * (1.0 - (-upkeep_rate * days).exp());
         bio[s] -= dead + burned;
-        pools[OM] += dead;
-        pools[CO2] += burned;
-        release(pools, &mut out, env.ocean, dead + burned);
+        let sunk = dead * env.sinks_carbon;
+        pools[OM] += dead - sunk;
+        out.export_c += sunk;
+        burn(pools, &mut out, in_film(g, env), burned);
+        release(pools, &mut out, env.sinks, dead + burned);
     }
 
     // --- Mutation ---------------------------------------------------------
@@ -639,7 +722,7 @@ pub fn step_cell(
         if bio[s] < MIN_BIOMASS {
             let b = bio[s].max(0.0);
             pools[OM] += b;
-            release(pools, &mut out, env.ocean, b);
+            release(pools, &mut out, env.sinks, b);
             bio[s] = 0.0;
             ids[s] = EMPTY;
         }
@@ -647,12 +730,41 @@ pub fn step_cell(
     out
 }
 
+/// Whether a strain lives in the lit film on top of mud, and trades oxygen
+/// with the air rather than with the mud.
+fn in_film(g: &Genome, env: &CellEnv) -> bool {
+    env.film && g.has(Module::OxygenicPhotosynthesis)
+}
+
+/// Whether a hunter and its prey ever meet. Water is stirred, but in still mud
+/// what oxygen kills lives below its reach, and what needs oxygen above.
+fn meets(hunter: &Genome, prey: &Genome, env: &CellEnv) -> f64 {
+    let deep = |g: &Genome| g.oxygen_tolerance < 0.5;
+    if env.film && deep(hunter) != deep(prey) {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+/// Burns `carbon` mol for energy: with oxygen while there is any, and by
+/// fermenting it beyond that.
+fn burn(pools: &mut [f64; 7], out: &mut CellExchange, film: bool, carbon: f64) {
+    pools[CO2] += carbon;
+    if film {
+        out.o2 -= carbon;
+    } else {
+        let oxygen = carbon.min(pools[O2].max(0.0));
+        pools[O2] -= oxygen;
+        pools[H2] += (carbon - oxygen) * H2_PER_FERMENT;
+    }
+}
+
 /// Returns the nutrients in `carbon` mol of broken-down biomass: most to the
-/// cell's dissolved pools, some (in the ocean) sinking to the deep.
-fn release(pools: &mut [f64; 7], out: &mut CellExchange, ocean: bool, carbon: f64) {
+/// cell's dissolved pools, the share `sink` out of this layer of water.
+fn release(pools: &mut [f64; 7], out: &mut CellExchange, sink: f64, carbon: f64) {
     let n = carbon * N_PER_C;
     let p = carbon * P_PER_C;
-    let sink = if ocean { EXPORT_FRACTION } else { 0.0 };
     pools[NIT] += n * (1.0 - sink);
     pools[PHOS] += p * (1.0 - sink);
     out.export_n += n * sink;
@@ -684,7 +796,16 @@ mod tests {
 
     fn env(temperature: f64, vent: f64) -> CellEnv {
         CellEnv {
-            ocean: true,
+            sinks: EXPORT_FRACTION,
+            sinks_carbon: 0.0,
+            column: 1.0,
+            salinity: 35.0,
+            brackish: 0.0,
+            meets: 35.0,
+            murk: 0.0,
+            film: false,
+            pace: 1.0,
+            oxic: 1.0,
             temperature,
             wetness: 1.0,
             light: 130.0,
@@ -787,14 +908,16 @@ mod tests {
                 )
                 .fixed;
             }
-            (fixed, pools[O2])
+            // Carbon that is still fixed, after what the algae burned again.
+            (fixed, 100.0 - pools[CO2], pools[O2])
         };
-        let (dim, o2_dim) = run(5.0);
-        let (bright, o2_bright) = run(80.0);
+        let (dim, _, o2_dim) = run(5.0);
+        let (bright, stays, o2_bright) = run(80.0);
         assert!(bright > 2.0 * dim, "{dim} vs {bright}");
         assert!(o2_bright > o2_dim && o2_dim > 0.0);
-        // Every carbon fixed released one O₂ (none consumed here).
-        assert!((o2_bright - bright).abs() < 1e-9 * bright);
+        // Fixing a carbon releases one O₂, and burning it takes that back.
+        assert!(stays < bright);
+        assert!((o2_bright - stays).abs() < 1e-9 * bright);
     }
 
     /// Light-limited growth of strain `b` over a few days, alone or beside
@@ -854,6 +977,105 @@ mod tests {
         let with_rival = fixed_by(&purple, Some(&rival));
         assert!(with_algae > 0.8 * alone, "{with_algae} vs {alone}");
         assert!(with_rival < 0.5 * alone, "{with_rival} vs {alone}");
+    }
+
+    #[test]
+    fn salt_keeps_out_all_but_its_own() {
+        let mut fresh = Genome::base_bacterium();
+        fresh.salinity = 0.1;
+        let sea = Genome::base_bacterium();
+        let mut brine = Genome::base_bacterium();
+        brine.salinity = 200.0;
+        let at = |salinity: f64| {
+            let e = CellEnv {
+                salinity,
+                ..env(290.0, 0.0)
+            };
+            [&fresh, &sea, &brine].map(|g| salt_fitness(g, &e))
+        };
+        let (river, ocean, lake) = (at(0.05), at(35.0), at(200.0));
+        assert!(
+            river[0] > 0.9 && river[1] < 0.05 && river[2] < 0.01,
+            "{river:?}"
+        );
+        assert!(
+            ocean[1] > 0.8 && ocean[0] < 0.05 && ocean[2] < 0.5,
+            "{ocean:?}"
+        );
+        assert!(
+            lake[2] > 1.5 * lake[1] && lake[2] > 100.0 * lake[0],
+            "{lake:?}"
+        );
+        // An estuary has a place for what neither the river nor the sea suits.
+        let mut half = Genome::base_bacterium();
+        half.salinity = 6.0;
+        let mouth = CellEnv {
+            brackish: 0.3,
+            meets: 0.05,
+            ..env(290.0, 0.0)
+        };
+        assert!(salt_fitness(&half, &mouth) > salt_fitness(&half, &env(290.0, 0.0)) + 0.1);
+    }
+
+    #[test]
+    fn strains_adapt_as_their_water_turns_to_brine() {
+        // Algae in a sea that is cut off and dries up over 60,000 years.
+        let mut g = Genome::base_bacterium();
+        g.modules = [0.0; MODULE_COUNT];
+        g.modules[Module::OxygenicPhotosynthesis.index()] = 0.8;
+        g.temp_optimum = 290.0;
+        g.oxygen_tolerance = 1.0;
+        let (mut reg, mut ids, mut bio) = one_strain(g, 0.1);
+        let mut pools = [0.0; 7];
+        pools[NIT] = 0.1;
+        pools[PHOS] = 0.01;
+        let mut rng = Rng::from_seed(9);
+        // The geologic clock runs 1,000 years to the planet year.
+        let steps = 60 * 365;
+        let mut e = env(290.0, 0.0);
+        e.geologic_years = 60_000.0 / steps as f64;
+        e.sinks = 0.0;
+        for step in 0..steps {
+            e.salinity = 35.0 + 165.0 * step as f64 / steps as f64;
+            pools[CO2] = 10.0;
+            let rates = MutationRates::default();
+            let x = step_cell(&reg, &e, &mut ids, &mut bio, &mut pools, &rates, &mut rng);
+            for s in x.spawns {
+                let id = reg.insert(s.genome, None, 0.0);
+                let mut spot = crate::habitat::Spot {
+                    ids: &mut ids,
+                    bio: &mut bio,
+                    pools: (&mut pools[..POOLS]).try_into().unwrap(),
+                };
+                spot.found(&reg, id, s.biomass);
+            }
+        }
+        let total: f64 = bio.iter().sum();
+        let lives = ids.iter().zip(&bio).filter(|(id, _)| **id != EMPTY);
+        let mean = lives
+            .map(|(&id, b)| reg.genome(id).salinity as f64 * b)
+            .sum::<f64>()
+            / total;
+        assert!(total > 1e-3, "{total}");
+        // At least twice as much as they came with, if behind the water's 200.
+        assert!((70.0..300.0).contains(&mean), "{mean} g/kg");
+    }
+
+    #[test]
+    fn warm_and_salty_water_holds_less_oxygen() {
+        // 14.6, 9.1 and 7.6 mg/L in fresh water at 0, 20 and 30 °C.
+        for (celsius, salt, real) in [
+            (0.0, 0.0, 14.6),
+            (20.0, 0.0, 9.1),
+            (30.0, 0.0, 7.6),
+            (20.0, 35.0, 7.4),
+        ] {
+            let mg = oxygen_solubility(celsius, salt) * 32.0;
+            assert!(
+                (mg / real - 1.0).abs() < 0.02,
+                "{mg} mg/L at {celsius} °C, {salt} g/kg"
+            );
+        }
     }
 
     #[test]

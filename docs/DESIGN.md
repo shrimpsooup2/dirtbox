@@ -5,11 +5,12 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.9**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.10**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
 > (multicellularity and producers), 4 (motile bodies and metabolism) and G
-> (geology and plate tectonics) are done. Phase W (water) is under way: stage
-> W1, water in the landscape, is done (§4.10.1).
+> (geology and plate tectonics) are done. Phase W (water) is under way: stages
+> W1, water in the landscape (§4.10.1), and W2, water chemistry (§4.10.2), are
+> done.
 
 ---
 
@@ -412,7 +413,7 @@ replay exactly.
   drifts. At real speeds that takes a very long time to matter; Phase 6 needs
   life to ride along.
 
-### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 built)
+### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 and W2 built)
 
 Water decides where life can be more often than anything else. The aim:
 - every store of water is real and conserved;
@@ -702,7 +703,8 @@ cell is only tens of metres across.
   through moons.
 - **Disasters (Phase 8):** floods, droughts, glacial-lake outbursts.
 - **Overlays:** surface water and wetlands, groundwater depth, salinity,
-  glaciers and permafrost, flood frequency.
+  glaciers and permafrost, oxygen deep in lakes, methane, peat, flood
+  frequency.
 - **The inspector** shows each cell's water budget: where its water comes
   from and where it goes.
 
@@ -716,7 +718,7 @@ Order:
 | Stage | Builds | Exit checks |
 |---|---|---|
 | **W1 Water in the landscape** ✓ (climate) | Sub-cell relief; two-layer soil and groundwater with lateral flow and springs; river storage and travel time; lakes with volume, spill and salt; wetland shares; glaciers with flow and calving (replacing the snow cap); permafrost; salt budgets; mixed surfaces in the energy balance; moons and tides | Water and salt conserved exactly. In a dry rain-shadow basin a salt lake or salt flat forms, while a wet one overflows fresh. Flat wet lowlands and tundra are rich in wetland. Glaciers advance in cold, wet mountains and retreat when warmed. Only rivers fed by groundwater flow in the dry season. Earth's reservoirs come out in the right proportions |
-| **W2 Water chemistry** (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
+| **W2 Water chemistry** ✓ (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
 | **W3 Plants and water** (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
 | **W4 Animals and water** (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
 | **W5 Water on the living surface** (with Z and Phase 5) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
@@ -800,8 +802,7 @@ the reservoirs come out in Earth's proportions.
 - **Floodplains** are left out: rivers never leave their banks. W3 needs them
   for swamps. Together with streams too small for the map, they are why rivers
   hold less than half of Earth's.
-- Freezing lakes and soil give off no heat, and lakes grow no ice cover yet
-  (W2 needs lake ice).
+- Freezing lakes and soil give off no heat.
 - **Inland seas are too big on some worlds.** Colliding plates cut off deep
   basins, so lake volume varies from Earth's to 50 times that. Their beds
   should fill with sediment faster.
@@ -810,6 +811,94 @@ the reservoirs come out in Earth's proportions.
 - Sea spray falls evenly with the rain, wherever it falls.
 - Fog, karst, fjords, deltas and glacial erosion are still to come.
 - Shelves of ice floating on the sea are not modelled: ice calves at the shore.
+
+### 4.10.2 As built in stage W2
+
+Lake physics are in `crates/climate/src/lakes.rs`. Habitats and their chemistry
+are in `crates/chemistry` (`habitat.rs`, `biosphere.rs`, `metabolism.rs`), and
+litter and peat in `crates/organism/src/dead.rs`.
+
+**Inside a lake**
+- **Heat.** The surface layer trades heat with the weather at about 25 W/m² per
+  degree (Edinger et al. 1968), so thick layers warm and cool slowly.
+- **Mixing is an energy budget** (Kraus & Turner 1967). The wind and sinking
+  cold water supply energy. Carrying warmth down, lifting heavy water and
+  turbulence dying away use it up.
+- **What follows from that:** cool lakes part in summer and under ice, and turn
+  over in spring and autumn. Tropical lakes mix once a year, in the cool
+  season. Shallow ones are stirred to the bed.
+- **Between the layers** water trades places as fast as the lake's inner waves
+  can lift it across the step in density (Osborn 1980).
+- **Ice** grows by Stefan's law once the surface has cooled to freezing.
+
+**Four habitats per cell**
+- Each cell holds a *ground* layer (sea surface or soil), *marshes*, the *lake
+  surface* and *lake depths*. Each has its own pools and strains.
+- The climate sets their shares. When borders shift, water, mud and life move
+  with them and nothing is lost.
+- Rivers carry nutrients, organics and microbes downstream through the lakes to
+  the sea. Soil holds on to phosphorus most and organics least. Closed lakes
+  keep everything that reaches them.
+
+**Life in it**
+- **Salinity is a gene.** Strains do best near the salt they are made for, on a
+  logarithmic scale, and brine slows everyone. River mouths offer every
+  salinity in between.
+- **Oxygen** dissolves by Weiss (1970), less in warm or salty water. Upkeep,
+  hunting and decay all use it up. It reaches only so far into wet mud, and
+  below that fermenters and methane-makers live out of their hunters' reach.
+- **Bogs and marshes** hold litter that hardly rots. A little sinks and turns to
+  peat, which rots hundreds of times slower (Clymo 1984) unless it dries out.
+- **Air decides how life starts.** Without oxygen, base bacteria start at vents
+  as before. Air with 1% of today's oxygen or more starts with fourteen kinds of
+  modern microbes, from marine algae to marsh methane-makers.
+- **Land animals** can graze only on microbes that grow on top of the ground in
+  the light, not on those inside the soil.
+
+Three flaws showed up on the way, each traced to its cause:
+- Strains stopped adapting once a cell's eight places were full: every mutant
+  was at once merged back into its parent. Mutants now live beside their parent
+  until the next one comes. When near twins merge, which genome stays is drawn
+  by their numbers, as in genetic drift.
+- Lakes overturned at any cool spell, even 700 m deep in the tropics, because
+  their surface took on the air's temperature at once.
+- Hand-made maps got the relief of average mountains everywhere. Rivers now cut
+  them by slope, as on noise worlds.
+
+| | Dirtbox | Earth |
+|---|---|---|
+| Methane from wetlands, Mt a year | 90–180 | ~150 |
+| Methane in the air, ppm | 0.6–0.8 | 0.7 before industry |
+| Peat gathered, Gt C a plant year | 0.01–0.04 | ~0.05–0.1 |
+| Surface layer of warm lakes in their warmest weeks, m | 8–15 | 5–30 |
+| Oxygen used below it in lakes under 100 m deep, g/m² a day | 0.2–1.0 | 0.1–1 |
+
+**Exit checks**, all tested (`crates/sim/tests/phase_w2_exit.rs` and unit tests
+beside the code):
+- Wetlands give off nearly all methane, at about Earth's rate, and build peat.
+- Tropical lakes under 100 m deep keep over 4 mg/L of oxygen at depth while
+  they are poor. Fertilised to the phosphorus of today's Lake Victoria, they
+  fall to zero while parted.
+- In a desert basin, strains made for brine lead a lake of 260 g/kg, while
+  freshwater strains hold the lake under the equatorial rains.
+- Carbon, nitrogen and phosphorus are conserved, and runs replay bit for bit.
+
+**Known limits**
+- **One flexible kind of microbe is too common.** Cells that photosynthesise,
+  respire and hunt make up two thirds to over 90% of microbial life on modern
+  worlds. Making pathways share the cell strictly only took it from 88% to 84%
+  on one world, and no new pathway evolved there in the 40 years that the
+  Phase 2 check allows, so the cause lies elsewhere.
+- Nothing eats methane, and none forms from acetate. The two roughly cancel.
+- There is no pH and no denitrification.
+- Phosphorus never leaves the deep sea, so it creeps up by ~0.03% a year.
+- A lake's depths are one well-stirred layer, and its salt never forms layers.
+  So very deep tropical lakes mix once a year and keep some oxygen, where Lake
+  Tanganyika's depths have none. They also use oxygen up several times faster
+  than smaller lakes do.
+- The viewer's fast-forward damps the seasons, and with them the lakes' layers.
+- Litter doesn't fall into lakes, and plants don't yet live by whether their
+  roots stand in a marsh. Both are left to W3.
 
 ---
 
@@ -912,8 +1001,10 @@ experiments; it is not needed for the world to evolve.
   that moles are conserved exactly.
 - **Strain fields:** 8 slots per cell holding (strain, biomass); every strain
   lives once in a registry with its genome, serial number, parent and birth
-  time. When more strains arrive than fit, residents merge into their nearest
-  relative and small newcomers die on arrival.
+  time. When more strains arrive than fit, the rarest near twins merge and small
+  newcomers die on arrival.
+- Stage W2 (§4.10.2) gave marshes and lakes their own pools and strains, a
+  salinity gene, and modern microbes for worlds whose air holds oxygen.
 - **Metabolism:** each module is a reaction with a growth yield set by its
   energy (fermentation 0.1 mol C per mol organics, aerobic respiration 0.5,
   methanogenesis 0.015 per H₂, chemosynthesis 0.05–0.25 depending on O₂).
@@ -1587,7 +1678,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
-| **W. Water** (after G, before 5; W1 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
+| **W. Water** (after G, before 5; W1 and W2 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
@@ -1651,3 +1742,6 @@ negative pools), headless scenario tests, and benchmarks.
 | 22 | Slow water on the geologic clock | Ice sheets and salt take 10³–10⁸ years to respond. They advance on the geologic clock, using the mean flows of the last year, while the weather runs in planet time. What the extra years take comes out of the sea or the rock, so the ledgers stay exact |
 | 23 | New worlds start in balance | Lakes start at the level where inflow meets evaporation, holding the salt of 50,000 years; rivers start flowing; ice sheets grow at 10,000 × while the climate settles |
 | 24 | Lost moons stay in the editor | A moon outside the stable range raises no tides and the editor says why, instead of refusing the planet. Dragging the orbit slider would otherwise be blocked by a moon |
+| 25 | Habitats inside cells | Lakes and marshes are layers of their own cell, with their own pools and strains, instead of whole cells or averages. A bog's mud can then be airless beside dry soil on the same grid |
+| 26 | Life starts by the air | Oxygen kills base bacteria, so worlds with oxygen in the air start with modern microbes. A world meant to start from scratch needs air without oxygen, like the Early Earth preset |
+| 27 | Drift decides mergers | Cells hold eight strains per habitat. When near twins have to merge, a draw by their numbers decides which genome stays, which keeps every gene's share right on average and lets rare mutants win |

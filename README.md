@@ -12,7 +12,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 
 Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
 (multicellularity and producers), 4 (motile bodies and metabolism) and G (geology and
-plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1) works.
+plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1) and
+its chemistry (W2) work.
 
 | Crate | What it does |
 |---|---|
@@ -20,9 +21,9 @@ plate tectonics) are done. Phase W (water) is under way: water in the landscape 
 | `crates/grid` | Geodesic hex grid (10n²+2 cells), neighbours, Voronoi areas and corners, edge geometry, point → cell lookup |
 | `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; moons and tides; seven presets; noise terrain, vents and terraforming brushes |
 | `crates/geology` | Plates that move by a balance of forces, crust and mantle, volcanoes, mountains, erosion and sediment, sea level, and growing worlds with a tectonic history |
-| `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, soils, groundwater, wetlands, rivers, lakes, glaciers, permafrost, salt, coastal tides, climate zones, optional carbon cycle with weathering per cell |
-| `crates/chemistry` | Dissolved pools, microbial genomes with eight metabolic pathways, strain fields, metabolism, dispersal, mutation, milestones |
-| `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution) and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
+| `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, soils, groundwater, wetlands, rivers, lakes with layers and ice, glaciers, permafrost, salt, coastal tides, climate zones, optional carbon cycle with weathering per cell |
+| `crates/chemistry` | Dissolved pools in seas, soils, marshes and lakes; microbial genomes with eight metabolic pathways and salt tolerance; strain fields, metabolism, dispersal by water, mutation, milestones |
+| `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution), litter and peat, and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
 | `crates/sim` | The world (planet, geology, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
 | `crates/hw` | Hardware detection, calibration benchmark, population-budget recommendation |
 | `crates/cli` | The `dirtbox` command-line tool |
@@ -49,8 +50,15 @@ and lower the sea. Seas have their own salt, and moons raise tides that run high
 shelves and in bays. The tests check that water and salt are conserved exactly, and that
 Earth's sea, ice, groundwater, soil, air and rivers come out in the right proportions.
 
-Life starts as base bacteria (warm-water fermenters) at hydrothermal vents. Every other
-metabolism has to evolve: methanogenesis, chemosynthesis, anoxygenic and oxygenic
+Water has its own chemistry. Lakes part into layers in warm seasons and turn over when they
+cool. Fertile ones use up the oxygen in their depths, as Lake Victoria did. Rivers carry
+nutrients and microbes to the sea. The airless mud of bogs gives off methane, and dead plants
+turn to peat there. Salt lakes belong to the strains that evolve to stand brine. The tests check
+all of these, and that carbon, nitrogen and phosphorus are conserved.
+
+Life starts as base bacteria (warm-water fermenters) at hydrothermal vents, or with today's
+kinds of microbes if the air already holds oxygen. From base bacteria, every other metabolism
+has to evolve: methanogenesis, chemosynthesis, anoxygenic and oxygenic
 photosynthesis, aerobic respiration, nitrogen fixation and engulfing other cells. Each is a
 real reaction with a real energy yield, so what spreads depends on the planet: light,
 vents, temperature, nutrients and oxygen. Oxygen comes only from life, poisons the
@@ -84,8 +92,7 @@ real animals in what it eats. The tests check that ledgers balance, fed animals 
 ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
 arrive they forage by random walk.
 
-Next: the rest of Phase W (the chemistry of lakes and bogs, and how plants and animals get,
-keep and live in water; design §4.10), then Phase 5 (brains).
+Next: the rest of Phase W (how plants and animals get, keep and live in water; design §4.10), then Phase 5 (brains).
 
 ## Build and run
 
@@ -111,15 +118,16 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
 - Drag to rotate, scroll or pinch to zoom, click a cell to select it.
 - **View** tab: overlays (satellite, elevation, temperature, rain, wind, clouds, snow and
   ice, rivers, lakes and wetlands, groundwater depth, salinity, glaciers and permafrost,
-  tides, climate zones, sunlight, biomass, main metabolism, diversity, dissolved
-  oxygen, organic food, nutrients, plant leaf cover, canopy height, growth form, leaf colour,
-  animal density, and geology: plates and their edges, crust age and thickness, rock, heat
+  tides, climate zones, sunlight, biomass, main metabolism, diversity, methane, dissolved
+  oxygen, oxygen deep in lakes, organic food, nutrients, plant leaf cover, canopy height, growth form, leaf colour,
+  peat, animal density, and geology: plates and their edges, crust age and thickness, rock, heat
   flow, volcanoes, erosion), wind arrows, relief exaggeration. The satellite view greens with
   vegetation.
 - **Life** tab: the biosphere's numbers, which metabolisms exist and when they appeared,
-  the most common strains, an event log, a button to seed base bacteria, and
+  the most common strains, an event log, a button to seed microbes, and
   **fast forward** to a milestone (e.g. oxygenic photosynthesis or oxygen in the air).
-  Selecting a cell lists the strains living there; hover one for its genome.
+  Selecting a cell lists the strains living in its sea or soil, marshes and lakes; hover one
+  for its genome.
   A **Plants** section shows plant carbon, cover, forests, growth forms and the most common
   lineages, a plant time-lapse slider, and a god tool to plant moss, grass or trees on all
   land. Selecting a cell lists its plant cohorts.

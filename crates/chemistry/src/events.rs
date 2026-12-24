@@ -65,7 +65,7 @@ impl Milestone {
     /// One line for the event log.
     pub fn describe(&self) -> String {
         match self {
-            Milestone::LifeBegins => "Base bacteria appear at hydrothermal vents.".into(),
+            Milestone::LifeBegins => "The first microbes settle in.".into(),
             Milestone::Metabolism(m) => match m {
                 Module::Fermentation => "Fermenters spread.".into(),
                 Module::Methanogenesis => "Methanogens appear: life starts making methane.".into(),

@@ -39,7 +39,8 @@ pub struct WorldConfig {
     pub evolution: EvolutionSettings,
     /// Whether to register the life system (chemistry and microbes).
     pub run_life: bool,
-    /// Seed base bacteria at the vents when the world is built.
+    /// Start life when the world is built: base bacteria at the vents, or
+    /// where the air has oxygen already, today's kinds of microbe.
     pub seed_life: bool,
     pub life: LifeParams,
     /// Natural mutation rates of microbes, before the player's multipliers.
@@ -193,6 +194,10 @@ impl WorldState {
                 &land.thaw,
                 &land.channel,
                 &land.lake,
+                &self.climate.lakes.ice,
+                &self.climate.lakes.top,
+                &self.climate.lakes.deep,
+                &self.climate.lakes.surface,
             ] {
                 h.write_f64(store[i]);
             }
@@ -338,11 +343,13 @@ impl WorldState {
         id
     }
 
+    /// Starts life with what the air allows: see [`Biosphere::seed`]. Returns
+    /// the cells seeded.
     pub fn seed_life(&mut self) -> Vec<CellId> {
         let now = self.planet_seconds();
         let cells = self
             .life
-            .seed(&self.grid, &self.terrain, &self.climate, now);
+            .seed(&self.grid, &self.terrain, &self.climate, &self.planet, now);
         let pending = self.life.take_pending();
         pending.apply(&mut self.planet);
         cells
@@ -519,7 +526,14 @@ impl World {
             &mut |f| progress(part + (1.0 - part) * f),
         );
         let calendar = config.planet.calendar();
-        let life = Biosphere::new(&grid, &terrain, &config.planet, config.life, config.seed);
+        let life = Biosphere::new(
+            &grid,
+            &terrain,
+            &climate,
+            &config.planet,
+            config.life,
+            config.seed,
+        );
         let vegetation = Vegetation::new(grid.cell_count(), config.vegetation, config.seed);
         let animals = Animals::new(config.animals, config.seed);
         let mut state = WorldState {
@@ -671,7 +685,8 @@ impl World {
         }
     }
 
-    /// Seeds base bacteria at the strongest vents. Returns the cells seeded.
+    /// Starts life with what the air allows: see [`Biosphere::seed`]. Returns
+    /// the cells seeded.
     pub fn seed_life(&mut self) -> Vec<CellId> {
         self.state.seed_life()
     }

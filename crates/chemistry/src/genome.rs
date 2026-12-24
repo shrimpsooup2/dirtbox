@@ -123,6 +123,19 @@ pub struct Genome {
     /// with a photosynthesis module). Light outside the pigments' two peaks
     /// passes by unused, so pigments evolve toward the star's light.
     pub pigment: f32,
+    /// Saltiness of the water its cells are balanced for, g/kg. Fresh water
+    /// bursts cells made for the sea, and salt draws water out of cells made
+    /// for fresh water. Holding water against salt costs energy.
+    pub salinity: f32,
+}
+
+/// Saltiest water that a genome can be balanced for, g/kg.
+const MAX_SALINITY: f32 = 300.0;
+
+/// Salinity in steps that feel alike to a cell: tenfold more salt is one step.
+/// Below 1 g/kg, all water is fresh.
+pub fn salt_scale(grams: f64) -> f64 {
+    (1.0 + grams).log10()
 }
 
 impl Genome {
@@ -144,7 +157,71 @@ impl Genome {
             differentiation: 0.0,
             complex: false,
             pigment: 600.0,
+            salinity: 35.0,
         }
+    }
+
+    /// The commonest ways of life on a planet whose air already holds oxygen,
+    /// each in the simplest form that works: the microbes of today's Earth.
+    /// They are a starting point, and evolve like any others.
+    pub fn modern() -> Vec<Genome> {
+        use Module::*;
+        const SEA: f32 = 35.0;
+        const FRESH: f32 = 0.1;
+        let microbe = |modules: &[(Module, f32)], salinity, temp_optimum, oxygen_tolerance| {
+            let mut g = Genome {
+                modules: [0.0; MODULE_COUNT],
+                temp_optimum,
+                oxygen_tolerance,
+                salinity,
+                ..Genome::base_bacterium()
+            };
+            for &(m, e) in modules {
+                g.modules[m.index()] = e;
+            }
+            g
+        };
+        let grazer = |salinity| Genome {
+            size: 6.0,
+            motility: 0.4,
+            complex: true,
+            ..microbe(
+                &[(Phagocytosis, 0.6), (AerobicRespiration, 0.5)],
+                salinity,
+                288.0,
+                0.95,
+            )
+        };
+        let fixer = |salinity| Genome {
+            differentiation: 0.5,
+            ..microbe(
+                &[(OxygenicPhotosynthesis, 0.7), (NitrogenFixation, 0.6)],
+                salinity,
+                296.0,
+                0.95,
+            )
+        };
+        vec![
+            // Plankton of warm and of cold seas, and what lives on it.
+            microbe(&[(OxygenicPhotosynthesis, 0.8)], SEA, 296.0, 0.95),
+            microbe(&[(OxygenicPhotosynthesis, 0.8)], SEA, 279.0, 0.95),
+            fixer(SEA),
+            microbe(&[(AerobicRespiration, 0.8)], SEA, 288.0, 0.95),
+            grazer(SEA),
+            // The same in lakes, soils and marshes.
+            microbe(&[(OxygenicPhotosynthesis, 0.8)], FRESH, 288.0, 0.95),
+            fixer(FRESH),
+            microbe(&[(AerobicRespiration, 0.8)], FRESH, 288.0, 0.95),
+            grazer(FRESH),
+            // Mud without oxygen: fermenters, and makers of methane.
+            microbe(&[(Fermentation, 0.8)], FRESH, 292.0, 0.1),
+            microbe(&[(Methanogenesis, 0.8)], FRESH, 292.0, 0.0),
+            // Brine: green algae, and red microbes that live on them.
+            microbe(&[(OxygenicPhotosynthesis, 0.7)], 120.0, 295.0, 0.95),
+            microbe(&[(AerobicRespiration, 0.7)], 200.0, 300.0, 0.95),
+            // Hot vents in the sea.
+            microbe(&[(Chemosynthesis, 0.8)], SEA, 320.0, 0.9),
+        ]
     }
 
     pub fn has(&self, m: Module) -> bool {
@@ -203,6 +280,7 @@ impl Genome {
             + (self.toxin - o.toxin).abs() as f64
             + (self.differentiation - o.differentiation).abs() as f64
             + ((self.pigment - o.pigment).abs() / 50.0) as f64
+            + 2.0 * (salt_scale(self.salinity as f64) - salt_scale(o.salinity as f64)).abs()
     }
 
     /// A copy with small random changes to existing genes.
@@ -212,7 +290,7 @@ impl Genome {
         let changes = 1 + rng.below(2);
         for _ in 0..changes {
             let n = |rng: &mut Rng, sd: f64| (rng.normal() * sd) as f32;
-            match rng.below(10) {
+            match rng.below(11) {
                 0 | 1 => {
                     // Improve or worsen one of the modules it has.
                     let present: Vec<usize> =
@@ -228,6 +306,10 @@ impl Genome {
                 6 => g.motility = (g.motility + n(rng, 0.05)).clamp(0.0, 1.0),
                 7 => g.dormancy = (g.dormancy + n(rng, 0.05)).clamp(0.0, 1.0),
                 8 => g.pigment = (g.pigment + n(rng, 15.0)).clamp(350.0, 1050.0),
+                9 => {
+                    let scaled = (1.0 + g.salinity) * (n(rng, 0.3) as f64).exp() as f32;
+                    g.salinity = (scaled - 1.0).clamp(0.0, MAX_SALINITY);
+                }
                 _ => match rng.below(3) {
                     0 => g.adhesion = (g.adhesion + n(rng, 0.05)).clamp(0.0, 1.0),
                     1 => g.toxin = (g.toxin + n(rng, 0.05)).clamp(0.0, 1.0),

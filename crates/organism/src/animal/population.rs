@@ -5,7 +5,7 @@
 //! fast food grows (decision 16).
 
 use dirtbox_chemistry::metabolism::{N_PER_C, NIT, P_PER_C, PHOS};
-use dirtbox_chemistry::{AtmosphereChange, Biosphere};
+use dirtbox_chemistry::{AtmosphereChange, Biosphere, Module, StrainId};
 use dirtbox_climate::Climate;
 use dirtbox_core::lineage::{Lineage, LineageId, Lineages};
 use dirtbox_core::time::QUANTUM_SECONDS;
@@ -669,10 +669,10 @@ impl<'a> Stepper<'a> {
             } else {
                 vegetation.litter(cell).0
             },
-            life.biomass(cell),
+            within_reach(life, cell, ocean).map(|s| s.1).sum(),
         ];
         // Biting: the area swept while searching (and by reaching about);
-        // mats on land, but not plankton, can be scraped up.
+        // crusts on land, but not plankton, can be scraped up.
         let sweep = 2.0 * phys.reach * (speed + phys.reach / 10.0);
         let found = [
             sweep * offered[0],
@@ -714,7 +714,7 @@ impl<'a> Stepper<'a> {
             let (c, mut n) = match kind {
                 FoodKind::Leaves => vegetation.graze(cell, phys.reach, removal),
                 FoodKind::Litter => vegetation.take_litter(cell, removal),
-                FoodKind::Microbes => take_microbes(life, cell, removal),
+                FoodKind::Microbes => take_microbes(life, cell, ocean, removal),
             };
             if c <= 0.0 {
                 continue;
@@ -758,13 +758,31 @@ impl<'a> Stepper<'a> {
     }
 }
 
-/// Eats `amount` mol C m⁻² of a cell's microbes, from each strain in
+/// The microbes of a cell that animals can get at, with their biomass, mol C
+/// m⁻²: all the plankton of the sea, but on land only what lives on light and
+/// so grows on top of the ground. The others are inside the soil.
+fn within_reach(
+    life: &Biosphere,
+    cell: CellId,
+    ocean: bool,
+) -> impl Iterator<Item = (StrainId, f64)> + '_ {
+    let on_top = move |id: StrainId| {
+        life.strain(id).is_some_and(|s| {
+            s.genome.has(Module::OxygenicPhotosynthesis)
+                || s.genome.has(Module::AnoxygenicPhotosynthesis)
+        })
+    };
+    let strains = life.strains_in(cell).into_iter();
+    strains.filter(move |s| ocean || on_top(s.0))
+}
+
+/// Eats `amount` mol C m⁻² of the microbes within reach, from each strain in
 /// proportion. Returns (mol C m⁻², mol N m⁻²) taken into the gut. Microbes
 /// carry a little more nitrogen per phosphorus than animal tissue; the
 /// difference goes to the water or soil as it is eaten, so that both stay
 /// exact.
-fn take_microbes(life: &mut Biosphere, cell: CellId, amount: f64) -> (f64, f64) {
-    let strains = life.strains_in(cell);
+fn take_microbes(life: &mut Biosphere, cell: CellId, ocean: bool, amount: f64) -> (f64, f64) {
+    let strains: Vec<_> = within_reach(life, cell, ocean).collect();
     let total: f64 = strains.iter().map(|s| s.1).sum();
     if total <= 0.0 || amount <= 0.0 {
         return (0.0, 0.0);

@@ -130,7 +130,8 @@ impl Terrain {
     }
 
     /// Terrain from explicit elevations (m), e.g. a hand-built test world or
-    /// a blank canvas to terraform. No vents.
+    /// a blank canvas to terraform. Rivers cut it as steeply as it slopes. No
+    /// vents.
     pub fn from_elevation(grid: &GeodesicGrid, elevation: Vec<f64>, sea_level: f64) -> Self {
         assert_eq!(elevation.len(), grid.cell_count());
         let mut t = Terrain {
@@ -142,6 +143,7 @@ impl Terrain {
             erosion: vec![EARTH_EROSION; grid.cell_count()],
         };
         t.recompute_ocean(grid);
+        t.erode_by_slope(grid);
         t
     }
 

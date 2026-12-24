@@ -20,6 +20,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod ice;
+pub mod lakes;
 pub mod land;
 pub mod physics;
 pub mod salt;
@@ -40,6 +41,7 @@ use dirtbox_planet::{
 
 pub use dirtbox_planet::Drainage;
 pub use ice::Glaciers;
+pub use lakes::Lakes;
 pub use land::LandWater;
 pub use salt::Salt;
 pub use stats::{ClimateZone, MonthlyStats, YearSummary};
@@ -278,6 +280,8 @@ pub struct Climate {
     pub ice_pace: Option<f64>,
     /// Water on and under the land: soils, groundwater, rivers and lakes.
     pub land: LandWater,
+    /// Ice and layers of the lakes.
+    pub lakes: Lakes,
 
     /// Salt in the seas, lakes and rivers.
     pub salt: Salt,
@@ -376,6 +380,7 @@ impl Climate {
             aloft: vec![0.0; n],
             sea_ice,
             glaciers,
+            lakes: Lakes::new(n),
             ice_pace: None,
             wind: vec![Vec3::ZERO; n],
             ascent: vec![0.0; n],
@@ -397,6 +402,7 @@ impl Climate {
             params,
         };
         climate.map_tides(planet, terrain);
+        climate.stir_lakes(planet, terrain, 0.0);
         climate
     }
 
@@ -890,6 +896,7 @@ impl Climate {
             }
             self.time_since_routing = 0.0;
         }
+        self.stir_lakes(planet, terrain, dt);
 
         // --- Statistics -------------------------------------------------------
         let calendar = planet.calendar();
@@ -914,6 +921,38 @@ impl Climate {
             report.co2_change = report.outgassed - report.weathered;
         }
         report
+    }
+
+    /// Freezes, stirs and layers the lakes for `dt` seconds.
+    fn stir_lakes(&mut self, planet: &PlanetParams, terrain: &Terrain, dt: f64) {
+        let pressure = planet.atmosphere.pressure();
+        for i in 0..self.temperature.len() {
+            let share = self.land.lake_share[i];
+            if terrain.ocean_mask()[i] || share <= 0.0 {
+                self.lakes.clear(i);
+                continue;
+            }
+            let t = self.temperature[i];
+            let speed = self.wind[i].length().hypot(GUSTS);
+            let coldest = |y: &YearSummary| {
+                let months = &y.temperature[i];
+                months.iter().copied().fold(f32::MAX, f32::min) as f64
+            };
+            let weather = lakes::Weather {
+                depth: self.land.lake_depth(&self.geo, i),
+                fetch: (share * self.geo.area[i]).sqrt(),
+                temperature: t,
+                stress: pressure / (R_AIR * t)
+                    * self.params.evaporation_coefficient
+                    * speed
+                    * speed,
+                salinity: self.salt.lake_salinity[i],
+                freezing: self.salt.freezing(i),
+                gravity: planet.body.gravity(),
+                coldest: self.stats.last_year.as_ref().map_or(t, coldest),
+            };
+            self.lakes.step(i, &weather, dt);
+        }
     }
 
     /// Lets glaciers grow, shrink, flow and calve for `dt` seconds of weather,
@@ -1263,6 +1302,8 @@ impl Climate {
         self.ocean_water += gained;
         self.salt.terrain_changed(&self.geo, terrain, &kept);
         self.map_tides(planet, terrain);
+        // New lakes get their layers.
+        self.stir_lakes(planet, terrain, 0.0);
     }
 }
 
@@ -1460,6 +1501,7 @@ pub fn spin_up(
         (!terrain.is_ocean(i as CellId) && !coarse_terrain.is_ocean(k)).then_some(k as usize)
     });
     fine.land.fill_lakes(&fine.geo, terrain, &fine.drainage);
+    fine.stir_lakes(planet, terrain, 0.0);
     fine.salt.copy_from(&coarse.salt, |i| {
         let k = owner[i];
         (terrain.is_ocean(i as CellId) == coarse_terrain.is_ocean(k)).then_some(k as usize)

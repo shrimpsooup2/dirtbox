@@ -11,6 +11,7 @@
 pub mod biosphere;
 pub mod events;
 pub mod genome;
+pub mod habitat;
 pub mod metabolism;
 pub mod params;
 pub mod registry;
@@ -20,6 +21,7 @@ pub use biosphere::{
 };
 pub use events::{LifeEvent, Milestone};
 pub use genome::{Genome, MODULE_COUNT, Module};
+pub use habitat::{HABITATS, Habitat, Shape};
 pub use metabolism::SLOTS;
 pub use params::{LifeParams, MutationRates};
 pub use registry::{EMPTY, Registry, StrainId, StrainRecord};

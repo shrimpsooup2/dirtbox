@@ -18,7 +18,7 @@
 
 use rayon::prelude::*;
 
-use dirtbox_chemistry::metabolism::{NIT, PHOS, POOLS};
+use dirtbox_chemistry::metabolism::{NIT, OM, PHOS, POOLS};
 use dirtbox_chemistry::{
     AtmosphereChange, Biosphere, Environment, Milestone, Module, moles_per_bar, uv_exposure,
 };
@@ -30,6 +30,7 @@ use dirtbox_grid::CellId;
 use dirtbox_planet::Terrain;
 use dirtbox_planet::stars::{BANDS, OXYGENIC_RED_LIMIT_NM, Spectrum, band_centre, pigment_bands};
 
+use crate::dead::Dead;
 use crate::plant::{GrowthForm, PlantGenome};
 
 /// Cohorts per cell.
@@ -73,8 +74,11 @@ const FIXATION_COST: f64 = 6.0;
 /// Nitrogen pulled back from leaves before they fall.
 const RESORPTION: f64 = 0.5;
 /// Litter decay per year at 20 °C in moist soil.
-const LITTER_DECAY: f64 = 0.6;
+pub(crate) const LITTER_DECAY: f64 = 0.6;
 const LITTER_DECAY_WATER: f64 = 3.0;
+/// Share of the rotting in waterlogged ground that happens under water, out
+/// of reach of the air, where only microbes that need none can live on it.
+const DROWNED: f64 = 0.2;
 /// Most of a year's growth that can go into new leaves.
 const LEAF_PRIORITY: f64 = 0.7;
 /// Plants start breeding at this share of their full height (trees fruit
@@ -165,6 +169,8 @@ struct Month {
     evap: f64,
     /// Relative humidity of the air, 0–1.
     humidity: f64,
+    /// Share of the cell that is waterlogged.
+    marsh: f64,
     seen: bool,
 }
 
@@ -179,8 +185,11 @@ pub struct VegetationStats {
     /// Gross and net production in the last plant year, mol C per plant year.
     pub gpp: f64,
     pub npp: f64,
-    /// Dead plant matter, mol C.
+    /// Litter, mol C.
     pub litter: f64,
+    /// Peat, mol C, and the land it lies under, m².
+    pub peat: f64,
+    pub peatland: f64,
     pub cohorts: usize,
     pub lineages: usize,
     /// Share of land cells with a leaf area index above 0.5.
@@ -200,6 +209,8 @@ struct CellOut {
     co2: f64,
     /// Nitrogen fixed from N₂, mol m⁻².
     n_fixed: f64,
+    /// Phosphorus that roots freed from rock, mol m⁻².
+    from_rock: f64,
     gpp: f64,
     npp: f64,
     /// Seeds leaving the cell: (lineage, count m⁻², carbon m⁻²).
@@ -230,6 +241,8 @@ struct YearContext<'a> {
     uv: f64,
     gravity: f64,
     mutation: f64,
+    /// Plant years per planet year.
+    lapse: f64,
     seed: u64,
     tick: u64,
     /// Share of the starlight (top of the atmosphere) reaching the ground in
@@ -241,9 +254,8 @@ pub struct Vegetation {
     pub params: VegetationParams,
     seed: u64,
     cells: Vec<Vec<Cohort>>,
-    /// Dead plant matter, mol C m⁻², and the nitrogen in it, mol N m⁻².
-    litter: Vec<f64>,
-    litter_n: Vec<f64>,
+    /// Litter and peat.
+    dead: Vec<Dead>,
     registry: Lineages<PlantGenome>,
     clim: Vec<[Month; 12]>,
     /// Leaf area index per cell (m² leaf per m² of cell), for the climate.
@@ -253,6 +265,8 @@ pub struct Vegetation {
     /// Geologic years since the last graduation check.
     since_check: f64,
     years: u64,
+    /// Phosphorus that roots have freed from rock so far, mol.
+    from_rock: f64,
     pending: AtmosphereChange,
     stats: VegetationStats,
     /// The colour of the light at the ground (updated daily), and the harsh
@@ -304,14 +318,14 @@ impl Vegetation {
             params,
             seed,
             cells: vec![Vec::new(); cell_count],
-            litter: vec![0.0; cell_count],
-            litter_n: vec![0.0; cell_count],
+            dead: vec![Dead::default(); cell_count],
             registry: Lineages::default(),
             clim: vec![[Month::default(); 12]; cell_count],
             lai: vec![0.0; cell_count],
             owed: 0.0,
             since_check: 0.0,
             years: 0,
+            from_rock: 0.0,
             pending: AtmosphereChange::default(),
             stats: VegetationStats::default(),
             bands: Spectrum::sunlight().surface,
@@ -340,9 +354,15 @@ impl Vegetation {
         &self.lai
     }
 
-    /// Dead plant matter in a cell: (mol C m⁻², mol N m⁻²).
+    /// Litter in a cell: (mol C m⁻², mol N m⁻²).
     pub fn litter(&self, cell: CellId) -> (f64, f64) {
-        (self.litter[cell as usize], self.litter_n[cell as usize])
+        let d = &self.dead[cell as usize];
+        (d.litter + d.bog, d.litter_n + d.bog_n)
+    }
+
+    /// Everything dead in a cell, peat included.
+    pub fn dead(&self, cell: CellId) -> &Dead {
+        &self.dead[cell as usize]
     }
 
     /// Living plant carbon in a cell, mol C m⁻².
@@ -403,31 +423,35 @@ impl Vegetation {
     /// Takes up to `amount` mol C m⁻² of litter from a cell with its share of
     /// the litter's nitrogen. Returns (mol C m⁻², mol N m⁻²).
     pub fn take_litter(&mut self, cell: CellId, amount: f64) -> (f64, f64) {
-        let i = cell as usize;
-        let have = self.litter[i];
-        if have <= 0.0 || amount <= 0.0 {
-            return (0.0, 0.0);
-        }
-        // Guard: never more than is there.
-        let share = (amount / have).min(1.0);
-        let c = have * share;
-        let n = self.litter_n[i] * share;
-        self.litter[i] -= c;
-        self.litter_n[i] -= n;
-        (c, n)
+        self.dead[cell as usize].take(amount)
     }
 
     /// Adds dead matter (dung, carcasses) to a cell's litter, mol m⁻².
     pub fn add_litter(&mut self, cell: CellId, carbon: f64, nitrogen: f64) {
-        self.litter[cell as usize] += carbon;
-        self.litter_n[cell as usize] += nitrogen;
+        self.dead[cell as usize].fall(carbon, nitrogen);
     }
 
-    /// Plant and litter carbon, mol C (conserved with the air's CO₂).
+    /// Carbon in plants, litter and peat, mol C (conserved with the air's CO₂).
     pub fn carbon_inventory(&self, geo: &Geometry) -> f64 {
         (0..self.cells.len())
             .map(|i| {
-                (self.cells[i].iter().map(Cohort::biomass).sum::<f64>() + self.litter[i])
+                (self.cells[i].iter().map(Cohort::biomass).sum::<f64>() + self.dead[i].carbon())
+                    * geo.area[i]
+            })
+            .sum()
+    }
+
+    /// Phosphorus that roots have freed from rock since the start, mol.
+    pub fn phosphorus_from_rock(&self) -> f64 {
+        self.from_rock
+    }
+
+    /// Nitrogen in plants, litter and peat, mol N. They hold phosphorus in
+    /// proportion ([`P_PER_N`]).
+    pub fn nitrogen_inventory(&self, geo: &Geometry) -> f64 {
+        (0..self.cells.len())
+            .map(|i| {
+                (self.cells[i].iter().map(Cohort::nitrogen).sum::<f64>() + self.dead[i].nitrogen())
                     * geo.area[i]
             })
             .sum()
@@ -442,8 +466,12 @@ impl Vegetation {
         write(self.years);
         write(self.owed.to_bits());
         for (i, cell) in self.cells.iter().enumerate() {
-            write(self.litter[i].to_bits());
-            write(self.litter_n[i].to_bits());
+            let d = &self.dead[i];
+            for v in [
+                d.litter, d.litter_n, d.bog, d.bog_n, d.peat, d.peat_n, d.marsh, d.peatland,
+            ] {
+                write(v.to_bits());
+            }
             for c in cell {
                 write(c.lineage as u64);
                 for v in [
@@ -563,12 +591,14 @@ impl Vegetation {
             let humidity = (c.vapour[i]
                 / saturated_column_water(c.temperature[i], gravity).max(1e-9))
             .min(1.0);
+            let marsh = life.shape(cell).marsh;
             let now = Month {
                 temp,
                 wet,
                 light: light[i],
                 evap,
                 humidity,
+                marsh,
                 seen: true,
             };
             if !months.iter().any(|m| m.seen) {
@@ -584,6 +614,7 @@ impl Vegetation {
                 m.light += (light[i] - m.light) * blend;
                 m.evap += (evap - m.evap) * blend;
                 m.humidity += (humidity - m.humidity) * blend;
+                m.marsh += (marsh - m.marsh) * blend;
             }
         }
     }
@@ -691,20 +722,21 @@ impl Vegetation {
             uv: uv_exposure(air_oxygen) * self.uv_relative,
             gravity: planet.relative_gravity(),
             mutation: self.params.mutation_rate * mutation_multiplier,
+            lapse: self.params.time_lapse,
             seed: self.seed,
             tick: self.years,
             bands: self.bands,
         };
-        let pools = life.pools_mut();
+        let (soil, marsh) = life.ground_mut();
         let outs: Vec<CellOut> = self
             .cells
             .par_iter_mut()
-            .zip(self.litter.par_iter_mut())
-            .zip(self.litter_n.par_iter_mut())
-            .zip(pools.par_iter_mut())
+            .zip(self.dead.par_iter_mut())
+            .zip(soil.par_iter_mut())
+            .zip(marsh.par_iter_mut())
             .enumerate()
-            .map(|(i, (((cohorts, litter), litter_n), pool))| {
-                grow_cell(&ctx, i, cohorts, litter, litter_n, pool)
+            .map(|(i, (((cohorts, dead), soil), marsh))| {
+                grow_cell(&ctx, i, cohorts, dead, soil, marsh)
             })
             .collect();
         let gravity = ctx.gravity;
@@ -718,6 +750,7 @@ impl Vegetation {
             let a = geo.area[i];
             change.co2 += out.co2 * a;
             change.n2 -= 0.5 * out.n_fixed * a;
+            self.from_rock += out.from_rock * a;
             gpp += out.gpp * a;
             npp += out.npp * a;
             incoming[i].extend(out.seeds_local);
@@ -747,14 +780,12 @@ impl Vegetation {
         let bands = self.bands;
         self.cells
             .par_iter_mut()
-            .zip(self.litter.par_iter_mut())
-            .zip(self.litter_n.par_iter_mut())
+            .zip(self.dead.par_iter_mut())
             .zip(incoming.into_par_iter())
             .enumerate()
-            .for_each(|(i, (((cohorts, litter), litter_n), seeds))| {
+            .for_each(|(i, ((cohorts, dead), seeds))| {
                 sow(
-                    registry, &bands, &clim[i], ocean[i], habitat[i], gravity, cohorts, litter,
-                    litter_n, seeds,
+                    registry, &bands, &clim[i], ocean[i], habitat[i], gravity, cohorts, dead, seeds,
                 );
             });
         for c in 0..self.cells.len() {
@@ -887,7 +918,10 @@ impl Vegetation {
                 }
             }
             s.cohorts += cohorts.len();
-            s.litter += self.litter[i] * a;
+            let d = &self.dead[i];
+            s.litter += (d.litter + d.bog) * a;
+            s.peat += d.peat * a;
+            s.peatland += d.peatland * a;
             s.tallest = s.tallest.max(top);
             self.lai[i] = if ocean { 0.0 } else { lai };
             if !ocean {
@@ -930,55 +964,97 @@ fn absorb(a: &mut Cohort, b: Cohort) {
     a.age = a.age.max(b.age);
 }
 
-/// One plant year in one cell: light, growth, upkeep, nutrients, height,
-/// thinning, litter, death and seeds.
+/// One plant year in one cell: litter rots, then plants grow on the nutrients
+/// in the soil and in waterlogged ground, which their roots reach alike.
 fn grow_cell(
     ctx: &YearContext,
     i: usize,
     cohorts: &mut Vec<Cohort>,
-    litter: &mut f64,
-    litter_n: &mut f64,
-    pool: &mut [f64; POOLS],
+    dead: &mut Dead,
+    soil: &mut [f64; POOLS],
+    marsh: &mut [f64; POOLS],
 ) -> CellOut {
     let mut out = CellOut::default();
+    let months = &ctx.clim[i];
+    let mean = |of: fn(&Month) -> f64| months.iter().map(of).sum::<f64>() / 12.0;
+    let mean_wet = mean(|m| m.wet);
+
+    // Litter rots, returning CO₂ and nutrients.
+    let dry_rate = if ctx.ocean[i] {
+        LITTER_DECAY_WATER
+    } else {
+        LITTER_DECAY * mean_wet / (mean_wet + 0.08)
+    } * 2f64.powf((mean(|m| m.temp) - 293.15) / 10.0).min(4.0);
+    // Nothing rots in frozen ground.
+    let warmth = mean(|m| {
+        if m.temp < 271.15 {
+            0.0
+        } else {
+            2f64.powf((m.temp - 293.15) / 10.0).min(4.0)
+        }
+    });
+    dead.shift(mean(|m| m.marsh));
+    let rotted = dead.rot(dry_rate, warmth);
+    // What microbes live on goes to them at the pace of their own clock.
+    let food = rotted.wet * DROWNED / ctx.lapse;
+    marsh[OM] += food;
+    out.co2 += rotted.dry + rotted.wet - food;
+    for (pool, n) in [(&mut *soil, rotted.dry_n), (&mut *marsh, rotted.wet_n)] {
+        pool[NIT] += n;
+        pool[PHOS] += n * P_PER_N;
+    }
+
+    let mut both = [0.0; POOLS];
+    for k in [NIT, PHOS] {
+        both[k] = soil[k] + marsh[k];
+    }
+    let before = both;
+    grow_cohorts(ctx, i, cohorts, dead, &mut both, mean_wet, &mut out);
+    for k in [NIT, PHOS] {
+        let change = both[k] - before[k];
+        // Gains fall evenly; roots take where there is something to take.
+        let held = [soil[k].max(0.0), marsh[k].max(0.0)];
+        let wet = if change < 0.0 && held[0] + held[1] > 0.0 {
+            held[1] / (held[0] + held[1])
+        } else {
+            dead.marsh
+        };
+        soil[k] += change * (1.0 - wet);
+        marsh[k] += change * wet;
+    }
+    out
+}
+
+/// A year for the plants of one cell: light, growth, upkeep, nutrients,
+/// height, thinning, litter, death and seeds.
+fn grow_cohorts(
+    ctx: &YearContext,
+    i: usize,
+    cohorts: &mut Vec<Cohort>,
+    dead: &mut Dead,
+    pool: &mut [f64; POOLS],
+    mean_wet: f64,
+    out: &mut CellOut,
+) {
     let months = &ctx.clim[i];
     let ocean = ctx.ocean[i];
     let habitat = ctx.habitat[i];
     let month_seconds = SECONDS_PER_YEAR / 12.0;
-    let mean_temp = months.iter().map(|m| m.temp).sum::<f64>() / 12.0;
-    let mean_wet = months.iter().map(|m| m.wet).sum::<f64>() / 12.0;
-
-    // Litter rots, returning CO₂ and nutrients.
-    let decay_rate = if ocean {
-        LITTER_DECAY_WATER
-    } else {
-        LITTER_DECAY * mean_wet / (mean_wet + 0.08)
-    } * 2f64.powf((mean_temp - 293.15) / 10.0).min(4.0);
-    let rot = 1.0 - (-decay_rate).exp();
-    let (dc, dn) = (*litter * rot, *litter_n * rot);
-    *litter -= dc;
-    *litter_n -= dn;
-    out.co2 += dc;
-    pool[NIT] += dn;
-    pool[PHOS] += dn * P_PER_N;
-
     if cohorts.is_empty() {
-        return out;
+        return;
     }
     if !ocean {
         // Roots and their fungi dissolve rock, freeing phosphorus.
         let roots: f64 = cohorts.iter().map(|c| c.root).sum();
-        pool[PHOS] += ROCK_PHOSPHORUS * ctx.minerals[i] * (roots / (roots + 5.0)) * mean_wet;
+        out.from_rock = ROCK_PHOSPHORUS * ctx.minerals[i] * (roots / (roots + 5.0)) * mean_wet;
+        pool[PHOS] += out.from_rock;
     }
-    let mut to_litter = |c: f64, n: f64| {
-        *litter += c;
-        *litter_n += n;
-    };
+    let mut to_litter = |c: f64, n: f64| dead.fall(c, n);
     if habitat <= 0.0 {
         for c in cohorts.drain(..) {
             to_litter(c.biomass(), c.nitrogen());
         }
-        return out;
+        return;
     }
     let coef = wood_coefficient(ctx.gravity, ocean);
     cohorts.sort_by(|a, b| {
@@ -1399,7 +1475,6 @@ fn grow_cell(
             out.mutants.push((ci, g.mutant(&mut rng)));
         }
     }
-    out
 }
 
 /// Seeds arriving in a cell germinate where they find light and a climate
@@ -1413,8 +1488,7 @@ fn sow(
     habitat: f64,
     gravity: f64,
     cohorts: &mut Vec<Cohort>,
-    litter: &mut f64,
-    litter_n: &mut f64,
+    dead: &mut Dead,
     seeds: Vec<(LineageId, f64, f64)>,
 ) {
     if seeds.is_empty() {
@@ -1478,8 +1552,7 @@ fn sow(
         let recruits = count * p;
         let established = (recruits * g.seed_mass as f64 * 0.8).min(carbon);
         if established <= 0.0 {
-            *litter += carbon;
-            *litter_n += seed_n;
+            dead.fall(carbon, seed_n);
             continue;
         }
         let (leaf, root, wood) = (0.5 * established, 0.35 * established, 0.15 * established);
@@ -1495,8 +1568,7 @@ fn sow(
             shielded: 0.0,
         };
         // Seeds are richer in N than seedlings: the rest goes to the litter.
-        *litter += carbon - established;
-        *litter_n += seed_n - cohort.nitrogen().min(seed_n);
+        dead.fall(carbon - established, seed_n - cohort.nitrogen().min(seed_n));
         if let Some(existing) = cohorts
             .iter_mut()
             .find(|c| c.lineage == id && c.height < 2.0 * h0)
@@ -1506,8 +1578,7 @@ fn sow(
             cohorts.push(cohort);
         } else {
             // A newcomer with nowhere to take root.
-            *litter += established;
-            *litter_n += cohort.nitrogen();
+            dead.fall(established, cohort.nitrogen());
         }
     }
 }
@@ -1524,6 +1595,7 @@ mod tests {
             // Evapotranspiration follows soil water (≈ 700 mm a year when moist).
             evap: 2.5e-5 * wet,
             humidity: 0.4 + 0.4 * wet,
+            marsh: 0.0,
             seen: true,
         }; 12]
     }
@@ -1532,8 +1604,7 @@ mod tests {
         registry: Lineages<PlantGenome>,
         clim: Vec<[Month; 12]>,
         cohorts: Vec<Cohort>,
-        litter: f64,
-        litter_n: f64,
+        dead: Dead,
         pool: [f64; POOLS],
         co2: f64,
     }
@@ -1564,15 +1635,14 @@ mod tests {
                 registry,
                 clim: vec![month],
                 cohorts,
-                litter: 0.0,
-                litter_n: 0.0,
+                dead: Dead::default(),
                 pool,
                 co2: 0.0,
             }
         }
 
         fn carbon(&self) -> f64 {
-            self.cohorts.iter().map(Cohort::biomass).sum::<f64>() + self.litter
+            self.cohorts.iter().map(Cohort::biomass).sum::<f64>() + self.dead.carbon()
         }
 
         fn run(&mut self, years: u64) {
@@ -1591,6 +1661,7 @@ mod tests {
                     uv: 0.0,
                     gravity: 1.0,
                     mutation: 0.0,
+                    lapse: 1.0,
                     seed: 1,
                     tick: y,
                     bands: Spectrum::sunlight().surface,
@@ -1599,9 +1670,9 @@ mod tests {
                     &ctx,
                     0,
                     &mut self.cohorts,
-                    &mut self.litter,
-                    &mut self.litter_n,
+                    &mut self.dead,
                     &mut self.pool,
+                    &mut [0.0; POOLS],
                 );
                 self.co2 += out.co2;
                 let seeds: Vec<_> = out.seeds_local.into_iter().chain(out.seeds_out).collect();
@@ -1613,15 +1684,16 @@ mod tests {
                     1.0,
                     1.0,
                     &mut self.cohorts,
-                    &mut self.litter,
-                    &mut self.litter_n,
+                    &mut self.dead,
                     seeds,
                 );
             }
         }
 
         fn nitrogen(&self) -> f64 {
-            self.cohorts.iter().map(Cohort::nitrogen).sum::<f64>() + self.litter_n + self.pool[NIT]
+            self.cohorts.iter().map(Cohort::nitrogen).sum::<f64>()
+                + self.dead.nitrogen()
+                + self.pool[NIT]
         }
 
         fn lai(&self) -> f64 {

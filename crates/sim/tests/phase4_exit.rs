@@ -164,7 +164,8 @@ fn fed_animals_balance_their_budgets_grow_up_and_breed() {
 
 #[test]
 fn hungry_animals_starve_on_the_time_their_reserves_allow() {
-    let mut w = world(false, |_| {});
+    // Bare ground: not even a crust of algae to graze on.
+    let mut w = world(false, |c| c.seed_life = false);
     // Tropical land, where the temperature holds through the weeks it takes.
     let cells: Vec<u32> = {
         let s = w.state();

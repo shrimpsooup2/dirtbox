@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText, Sense};
 use egui_glow::glow::{self, HasContext};
 
-use dirtbox_chemistry::{Milestone, Module};
+use dirtbox_chemistry::{Biosphere, Habitat, Milestone, Module};
 use dirtbox_climate::{GlobalSummary, StepMode};
 use dirtbox_core::time::QUANTUM_SECONDS;
 use dirtbox_core::{SimTime, Vec3};
@@ -973,15 +973,28 @@ impl DirtboxApp {
             } else {
                 "No microbes yet."
             });
-            ui.label(
-                RichText::new("Base bacteria are simple fermenters that like warm water. They start at the strongest hydrothermal vents and have to evolve everything else. Oxygen is poison to them.")
-                    .weak()
-                    .small(),
-            );
-            if ui.button("Seed base bacteria").clicked() {
+            // As `Biosphere::seed` decides.
+            let modern = Biosphere::seeds_modern(l.world.state().planet());
+            let (about, button) = if modern {
+                (
+                    "This air holds oxygen, which poisons the first kinds of life. So this seeds today's kinds: algae, decomposers and their hunters for sea, soil and lakes, and makers of methane for the mud.",
+                    "Seed today's microbes",
+                )
+            } else {
+                (
+                    "Base bacteria are simple fermenters that like warm water. They start at the strongest hydrothermal vents and have to evolve everything else. Oxygen is poison to them.",
+                    "Seed base bacteria",
+                )
+            };
+            ui.label(RichText::new(about).weak().small());
+            if ui.button(button).clicked() {
                 let cells = l.world.seed_life();
                 self.notice = Some((
-                    format!("Seeded base bacteria at {} vents.", cells.len()),
+                    if modern {
+                        format!("Seeded today's microbes in {} cells.", cells.len())
+                    } else {
+                        format!("Seeded base bacteria at {} vents.", cells.len())
+                    },
                     Instant::now(),
                 ));
                 l.colours_dirty = true;
@@ -1010,14 +1023,18 @@ impl DirtboxApp {
                     format!("{} Gt C", overlay::significant(gt(st.biomass) as f32)),
                 );
                 if st.biomass > 0.0 {
+                    let [sea, marsh, lake, depths, soil] =
+                        st.habitat_biomass.map(|b| 100.0 * b / st.biomass);
+                    let share = |x: f64| overlay::significant(x as f32);
                     row(
                         ui,
-                        "In the sea / on land",
-                        format!(
-                            "{:.0}% / {:.0}%",
-                            100.0 * st.ocean_biomass / st.biomass,
-                            100.0 * st.land_biomass / st.biomass
-                        ),
+                        "In sea / soil",
+                        format!("{}% / {}%", share(sea), share(soil)),
+                    );
+                    row(
+                        ui,
+                        "In marshes / lakes",
+                        format!("{}% / {}%", share(marsh), share(lake + depths)),
                     );
                 }
                 row(
@@ -1046,6 +1063,18 @@ impl DirtboxApp {
                         overlay::significant(gt(st.productivity) as f32)
                     ),
                 );
+                let methane: f64 = st.methane.iter().sum();
+                if methane > 0.0 {
+                    row(
+                        ui,
+                        "Methane given off",
+                        format!(
+                            "{} Mt/yr ({:.0}% from marshes)",
+                            overlay::significant((methane * 16.0 / 1e12) as f32),
+                            100.0 * st.methane[Habitat::Marsh.index()] / methane
+                        ),
+                    );
+                }
                 row(
                     ui,
                     "Food in the water",
@@ -1630,7 +1659,11 @@ impl DirtboxApp {
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_max_width(260.0);
-                        cell_inspector(ui, l, overlay, cell, pinned);
+                        // A cell full of life can be taller than the window.
+                        // The panel would offer only the height it last had.
+                        ui.set_max_height(rect.height() - 40.0);
+                        egui::ScrollArea::vertical()
+                            .show(ui, |ui| cell_inspector(ui, l, overlay, cell, pinned));
                     });
                 });
         }
@@ -1765,7 +1798,7 @@ impl DirtboxApp {
                         .on_hover_text("Simulated before the world appears, so it starts close to its natural balance.");
                     ui.end_row();
                     ui.label("Life");
-                    ui.checkbox(&mut r.with_life, "Start with base bacteria")
+                    ui.checkbox(&mut r.with_life, "Start with microbes")
                         .on_hover_text("Seeds simple fermenters at the strongest hydrothermal vents. You can also seed them later from the Life tab.");
                     ui.end_row();
                 });
@@ -2055,6 +2088,25 @@ fn water_rows(ui: &mut egui::Ui, c: &dirtbox_climate::Climate, i: usize) {
             ),
         );
         row(ui, "Lake salt", salt_text(c.salt.lake_salinity[i]));
+        let celsius = |t: f64| t - 273.15;
+        let (lakes, depth) = (&c.lakes, land.lake_depth(c.geometry(), i));
+        if lakes.ice[i] > 0.005 {
+            row(ui, "Lake ice", format!("{:.0} cm", 100.0 * lakes.ice[i]));
+        }
+        row(
+            ui,
+            "Lake water",
+            if lakes.top[i] < depth {
+                format!(
+                    "{:.1} °C, and {:.1} °C below {:.0} m",
+                    celsius(lakes.surface[i]),
+                    celsius(lakes.deep[i]),
+                    lakes.top[i]
+                )
+            } else {
+                format!("{:.1} °C, stirred to the bed", celsius(lakes.surface[i]))
+            },
+        );
     }
     let crust = c.salt.crust(land.lake[i], i) / c.geometry().area[i];
     if crust > 1.0 {
@@ -2105,6 +2157,9 @@ fn water_rows(ui: &mut egui::Ui, c: &dirtbox_climate::Climate, i: usize) {
         );
     }
 }
+
+/// Strains that the inspector lists for each habitat of a cell.
+const COMMON_STRAINS: usize = 4;
 
 fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId, pinned: bool) {
     let state = l.world.state();
@@ -2238,6 +2293,25 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                     ),
                 );
             }
+            if let Some((above, below)) = overlay::lake_oxygen(state, cell) {
+                row(
+                    ui,
+                    "O₂ in the lakes",
+                    format!("{above:.1} mg/L at the top, {below:.1} at the bottom"),
+                );
+            }
+            let dead = state.vegetation.dead(cell);
+            if dead.peat > 1.0 {
+                row(
+                    ui,
+                    "Peat",
+                    format!(
+                        "{} m deep on {:.1}% of the land",
+                        overlay::significant(dead.peat_depth() as f32),
+                        100.0 * dead.peatland
+                    ),
+                );
+            }
             if let Some(text) = l.values.get(i).and_then(|&v| overlay::describe(overlay, v))
                 && !matches!(
                     overlay,
@@ -2336,21 +2410,31 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
         }
     }
     let life = &state.life;
-    let strains = life.strains_in(cell);
-    if !strains.is_empty() {
+    for habitat in Habitat::ALL {
+        let strains = life.strains_at(cell, habitat);
+        let share = life.shape(cell).share(habitat);
+        if strains.is_empty() || share <= 0.0 {
+            continue;
+        }
         let total: f64 = strains.iter().map(|s| s.1).sum();
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!(
-                "Life: {} g C/m² in {} strain{}",
-                overlay::significant((total * 12.0) as f32),
+                "{}: {} g C/m² in {} strain{}",
+                habitat.label(ocean),
+                overlay::significant((total / share * 12.0) as f32),
                 strains.len(),
                 if strains.len() == 1 { "" } else { "s" }
             ))
             .strong(),
         );
         let cal = state.calendar();
-        for (id, b) in strains {
+        let common = strains
+            .iter()
+            .take(COMMON_STRAINS)
+            .filter(|s| s.1 >= 0.01 * total)
+            .count();
+        for &(id, b) in &strains[..common] {
             let Some(r) = life.strain(id) else { continue };
             ui.horizontal(|ui| {
                 let [cr, cg, cb] = Lifestyle::of(&r.genome).colour();
@@ -2370,6 +2454,13 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                 );
             });
         }
+        if strains.len() > common {
+            ui.label(
+                RichText::new(format!("and {} rarer", strains.len() - common))
+                    .weak()
+                    .small(),
+            );
+        }
     }
 }
 
@@ -2381,11 +2472,12 @@ fn strain_details(g: &dirtbox_chemistry::Genome, parent: Option<u64>, born_year:
         .map(|&m| format!("{} {:.0}%", m.label(), g.efficiency(m) * 100.0))
         .collect();
     format!(
-        "{}\nPigment centred at {:.0} nm · best at {:.0} °C (±{:.0}) · O₂ tolerance {:.0}%\nSize {:.1} µm · motility {:.0}% · spores {:.0}% · sticky {:.0}% · toxins {:.0}% · specialised cells {:.0}%{}\nArose in year {:.1}{}",
+        "{}\nPigment centred at {:.0} nm · best at {:.0} °C (±{:.0}) and {} g/kg of salt · O₂ tolerance {:.0}%\nSize {:.1} µm · motility {:.0}% · spores {:.0}% · sticky {:.0}% · toxins {:.0}% · specialised cells {:.0}%{}\nArose in year {:.1}{}",
         modules.join(", "),
         g.pigment,
         g.temp_optimum - 273.15,
         g.temp_tolerance,
+        overlay::significant(g.salinity),
         g.oxygen_tolerance * 100.0,
         g.size,
         g.motility * 100.0,

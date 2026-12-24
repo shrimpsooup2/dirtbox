@@ -10,7 +10,7 @@
 //! The "Satellite" view isn't a data encoding: it approximates what the
 //! planet looks like from orbit (bare ground, water, ice and clouds).
 
-use dirtbox_chemistry::{Genome, Module, pool};
+use dirtbox_chemistry::{Genome, Habitat, Module, pool};
 use dirtbox_climate::ClimateZone;
 use dirtbox_core::Vec3;
 use dirtbox_geology::Boundary;
@@ -137,8 +137,11 @@ pub enum Overlay {
     Metabolism,
     Diversity,
     Oxygen,
+    LakeOxygen,
     Organics,
     Nutrients,
+    Methane,
+    Peat,
     LeafCover,
     CanopyHeight,
     GrowthForms,
@@ -336,7 +339,7 @@ impl Legend {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 37] = [
+    pub const ALL: [Overlay; 40] = [
         Overlay::Satellite,
         Overlay::Elevation,
         Overlay::Temperature,
@@ -358,11 +361,14 @@ impl Overlay {
         Overlay::CanopyHeight,
         Overlay::GrowthForms,
         Overlay::LeafColour,
+        Overlay::Peat,
         Overlay::Animals,
         Overlay::Biomass,
         Overlay::Metabolism,
         Overlay::Diversity,
+        Overlay::Methane,
         Overlay::Oxygen,
+        Overlay::LakeOxygen,
         Overlay::Organics,
         Overlay::Nutrients,
         Overlay::Plates,
@@ -406,6 +412,9 @@ impl Overlay {
             Overlay::Metabolism => "Microbes: main metabolism",
             Overlay::Diversity => "Microbes: diversity",
             Overlay::Oxygen => "Water: dissolved oxygen",
+            Overlay::LakeOxygen => "Water: oxygen deep in lakes",
+            Overlay::Methane => "Microbes: methane",
+            Overlay::Peat => "Plants: peat",
             Overlay::Organics => "Water: organic food",
             Overlay::Nutrients => "Water: nutrients",
             Overlay::Plates => "Geology: plates",
@@ -529,6 +538,12 @@ impl Overlay {
                                 air_oxygen
                             }
                     }
+                    // mg per litre at the bottom of lakes, or NaN without any.
+                    Overlay::LakeOxygen => lake_oxygen(state, cell).map_or(f64::NAN, |o| o.1),
+                    // g CH₄ per m² and year.
+                    Overlay::Methane => life.methane(cell) * 16.0,
+                    // kg C per m².
+                    Overlay::Peat => veg.dead(cell).peat * 0.012,
                     Overlay::Organics => life.pool(cell, pool::ORGANICS),
                     // The scarcer of N and P, as P-equivalents (N/16).
                     Overlay::Nutrients => (life.pool(cell, pool::NITROGEN) / 16.0)
@@ -1048,6 +1063,54 @@ impl Overlay {
                     "Dissolved O₂ as a share of water saturated with today's air (land: the air). Logarithmic.",
                 ),
             ),
+            Overlay::LakeOxygen => (
+                (0..n)
+                    .map(|i| {
+                        if values[i].is_nan() {
+                            empty(ocean[i])
+                        } else {
+                            sequential(values[i] / 14.0)
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "0 mg/L",
+                    "14 mg/L",
+                    "Oxygen in the deepest layer of lakes. Few fish live below 2 mg/L. Grey land has no lakes.",
+                ),
+            ),
+            Overlay::Methane => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.001 {
+                            empty(ocean[i])
+                        } else {
+                            sequential(log_scale(values[i], 0.001, 10.0))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "0.001 g/m²",
+                    "10 g/m²",
+                    "Methane that microbes gave off over the last year, most of it from bogs and marshes. Logarithmic.",
+                ),
+            ),
+            Overlay::Peat => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.001 {
+                            empty(ocean[i])
+                        } else {
+                            sequential(log_scale(values[i], 0.001, 100.0))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "1 g C/m²",
+                    "100 kg C/m²",
+                    "Carbon in peat, the dead plants that cold wet ground keeps. Logarithmic.",
+                ),
+            ),
             Overlay::Organics => (
                 values
                     .iter()
@@ -1194,6 +1257,26 @@ pub fn leaf_colour(pigment_nm: f64, brightness: f64) -> Rgb {
 }
 
 /// Cells without life on the life maps: dark water, grey land.
+/// Oxygen in the surface layer of a cell's lakes and in the deepest one they
+/// have, mg per litre, if they cover 1% of it or more.
+pub fn lake_oxygen(state: &WorldState, cell: u32) -> Option<(f64, f64)> {
+    let (life, c, i) = (&state.life, &state.climate, cell as usize);
+    let shape = life.shape(cell);
+    if shape.lake < 0.01 {
+        return None;
+    }
+    let depth = c.land.lake_depth(c.geometry(), i);
+    let top = c.lakes.top[i].min(depth);
+    let oxygen = |habitat, thick: f64| life.pool_in(cell, habitat, pool::O2) / thick * 32.0;
+    let above = oxygen(Habitat::Lake, top.max(1e-3));
+    let below = if shape.share(Habitat::Depths) > 0.0 && depth - top > 1e-3 {
+        oxygen(Habitat::Depths, depth - top)
+    } else {
+        above
+    };
+    Some((above, below))
+}
+
 fn empty(ocean: bool) -> Rgb {
     hex(if ocean { ZONE_OCEAN } else { PLAIN })
 }
@@ -1277,6 +1360,9 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
         Overlay::Animals => format!("{} animals/km²", significant(value)),
         Overlay::Diversity => format!("{value:.1} strains (effective)"),
         Overlay::Oxygen => format!("{}% of saturation", significant(value)),
+        Overlay::LakeOxygen => format!("{value:.1} mg/L"),
+        Overlay::Methane => format!("{} g CH₄/m² a year", significant(value)),
+        Overlay::Peat => format!("{} kg C/m²", significant(value)),
         Overlay::Organics => format!("{} mol C/m²", significant(value)),
         Overlay::Nutrients => format!("{} mol/m² (P-equivalent)", significant(value)),
         Overlay::Elevation if value < 0.0 => format!("{} m below sea level", group(-value)),

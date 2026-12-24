@@ -4,8 +4,12 @@
 //! physiology. Brains follow in Phase 5.
 
 pub mod animal;
+pub mod dead;
 pub mod plant;
 pub mod vegetation;
 
+pub use dead::Dead;
 pub use plant::{GrowthForm, PlantGenome};
-pub use vegetation::{COHORTS, Cohort, SLA, Vegetation, VegetationParams, VegetationStats};
+pub use vegetation::{
+    COHORTS, Cohort, P_PER_N, SLA, Vegetation, VegetationParams, VegetationStats,
+};

@@ -177,6 +177,14 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
             summary.mean_temperature - 273.15,
             mods.join(", ")
         );
+        let gt = |mol: f64| mol * 12e-15;
+        let [sea, marsh, lake, depths, soil] = st.habitat_biomass.map(gt);
+        println!(
+            "        microbes, Gt C: sea {sea:.3} · soil {soil:.3} · marshes {marsh:.3} · lakes {:.3} · methane {:.1} Mt/yr, {:.0}% from marshes",
+            lake + depths,
+            st.methane.iter().sum::<f64>() * 16e-12,
+            100.0 * st.methane[1] / st.methane.iter().sum::<f64>().max(1e-30)
+        );
         // Road to multicellularity: biomass-weighted colony traits.
         let (mut adh, mut dif, mut w) = (0.0, 0.0, 0.0);
         for (_, r) in life.registry().iter() {
@@ -208,6 +216,13 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
                 v.lineages,
                 v.npp,
                 forms.join(", ")
+            );
+        }
+        if v.peat > 0.0 {
+            println!(
+                "        peat: {:.2} Gt C on {:.1} million km²",
+                gt(v.peat),
+                v.peatland * 1e-12
             );
         }
         let animals = &s.animals;
