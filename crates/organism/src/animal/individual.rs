@@ -13,6 +13,7 @@ use super::body::{
     LEAN_SUGAR_C, LIPOGENESIS, Medium, PROTEIN, PROTEIN_C_PER_N, PROTEIN_J_PER_C, Physiology,
     SUGAR, SUGAR_J_PER_C,
 };
+use super::brain::Mind;
 use super::genome::{AnimalGenome, PartKind};
 use super::water::{
     self, Around, BODY_HEAT, FAT_WATER, LATENT_HEAT, LEAN_WATER, PROTEIN_WATER, Posture,
@@ -68,6 +69,21 @@ const HELD_BREATH: f64 = 400.0;
 /// of those that shut down in hard times beat on at up to so many K less.
 const HEART_STOPS: f64 = 12.0;
 const HEART_LEARNS: f64 = 25.0;
+/// Poison in a body that makes it sick, per kg of it, counted as the food (mol C)
+/// of the most poisonous kind that held it; and how many times as much kills.
+/// The dose that kills is commonly 3–10 times the one that sickens.
+const SICKENS: f64 = 0.1;
+const KILLS: f64 = 4.0;
+/// Strength that a body loses when it is sick, and the share of its food that
+/// an upset gut lets pass.
+const WEAKENS: f64 = 0.5;
+const UPSETS: f64 = 0.5;
+/// Time in which poison goes from the gut into the blood, relative to the time
+/// that food stays there.
+const SOAKS_IN: f64 = 0.1;
+/// Energy spent on taking poison apart, J per unit of it (a tenth of what the
+/// food that holds it yields).
+const TAKES_APART: f64 = 5e4;
 /// Share of the energy in sugar that fermenting it sets free without oxygen.
 const FERMENTS: f64 = 1.0 / 15.0;
 /// Dry matter that holds a mol of carbon, kg.
@@ -163,7 +179,8 @@ pub struct Ledger {
     pub moving: f64,
     /// Building tissue and turning sugar into fat.
     pub building: f64,
-    /// Making urea or uric acid, and moving salt against its gradient.
+    /// Making urea or uric acid, moving salt against its gradient, and taking
+    /// poisons apart.
     pub balancing: f64,
     /// Wasted by fermenting sugar for want of oxygen.
     pub fermenting: f64,
@@ -207,6 +224,8 @@ pub enum Death {
     Chilled,
     /// Ran out of oxygen, or of the sugar to do without it.
     Suffocated,
+    /// Ate too much of what plants defend themselves with.
+    Poisoned,
 }
 
 impl Death {
@@ -219,6 +238,7 @@ impl Death {
             Death::Overheated => "of heat",
             Death::Chilled => "of cold",
             Death::Suffocated => "suffocated",
+            Death::Poisoned => "poisoned",
         }
     }
 }
@@ -288,6 +308,10 @@ pub struct Animal {
     pub rank: f64,
     /// The river it is crossing, if any.
     pub ford: Option<Ford>,
+    /// Whether it stands before a bank or shore that it hasn't crossed, and the
+    /// salt in the water there, g/kg, if it can drink it.
+    pub edge: bool,
+    pub bank: Option<f64>,
     /// Share of the food within its reach that it has eaten since it came to
     /// where it stands.
     pub bared: f64,
@@ -314,6 +338,10 @@ pub struct Animal {
     /// Energy that it has drawn from the oxygen in its blood and muscle and not
     /// breathed back in yet, J.
     pub breathless: f64,
+    /// Poison in its gut and in its body (see [`Animal::sickness`]).
+    pub poison_eaten: f64,
+    pub poison: f64,
+    pub mind: Mind,
     /// Age, s.
     pub age: f64,
     /// Ageing damage (1 ≈ a typical life's worth), the hazard built up from
@@ -362,9 +390,10 @@ impl AnimalGenome {
 }
 
 impl Animal {
-    /// A new animal made from `brood`, with `fluids` g/kg of salt in its water.
+    /// A new animal made from `brood`.
     #[allow(clippy::too_many_arguments)]
     pub fn born(
+        g: &AnimalGenome,
         serial: u64,
         lineage: LineageId,
         generation: u32,
@@ -373,7 +402,6 @@ impl Animal {
         cell: CellId,
         rank: f64,
         brood: Brood,
-        fluids: f64,
         fate: f64,
         temperature: f64,
         now: u64,
@@ -387,6 +415,8 @@ impl Animal {
             cell,
             rank,
             ford: None,
+            edge: false,
+            bank: None,
             bared: 0.0,
             level: 0,
             last: now,
@@ -399,9 +429,12 @@ impl Animal {
             gut: [0.0; COMPONENTS],
             brood: Brood::default(),
             water: brood.water(),
-            salt: brood.water() * fluids,
+            salt: brood.water() * g.fluids as f64,
             dormant: false,
             breathless: 0.0,
+            poison_eaten: 0.0,
+            poison: 0.0,
+            mind: Mind::new(&g.brain),
             age: 0.0,
             damage: 0.0,
             hazard: 0.0,
@@ -458,10 +491,21 @@ impl Animal {
         (fill - self.water).max(0.0)
     }
 
-    /// Strength of a thirsty body, 0–1: it falls once half of the water that it
-    /// can spare is gone.
+    /// How sick the poison in its body makes it: 1 is very sick.
+    pub fn sickness(&self) -> f64 {
+        self.poison / (SICKENS * self.mass())
+    }
+
+    /// How breathless it is, relative to the oxygen that it can hold, 0–1.
+    pub fn out_of_breath(&self) -> f64 {
+        (self.breathless / (HELD_BREATH * self.mass())).min(1.0)
+    }
+
+    /// Strength of a thirsty or sick body, 0–1: it falls once half of the water
+    /// that it can spare is gone.
     pub fn vigour(&self, g: &AnimalGenome) -> f64 {
         (self.water_left(g) / FULL_STRENGTH).clamp(0.0, 1.0)
+            * (1.0 - WEAKENS * self.sickness().min(1.0))
     }
 
     pub fn posture(&self) -> Posture {
@@ -568,12 +612,13 @@ impl Animal {
 
         // Digestion: food leaves the gut over its transit time; what the gut
         // absorbs feeds the stores, the rest is dung.
+        let settled = 1.0 - UPSETS * self.sickness().min(1.0);
         let pass = 1.0 - (-dt * pace / phys.transit.max(1.0)).exp();
         #[allow(clippy::needless_range_loop)]
         for k in 0..COMPONENTS {
             let out = self.gut[k] * pass;
             self.gut[k] -= out;
-            let absorbed = out * phys.absorption[k];
+            let absorbed = out * phys.absorption[k] * settled;
             f.faeces_c += out - absorbed;
             if k == PROTEIN {
                 f.faeces_n += (out - absorbed) / PROTEIN_C_PER_N;
@@ -684,6 +729,14 @@ impl Animal {
         f.co2 += fat;
         self.burn(need - gasping.0 - fat * FAT_J_PER_C, &mut f);
 
+        // Poison soaks from the gut into the body, and the liver takes it apart
+        // at the pace that the body runs at.
+        let soaks = self.poison_eaten * -(-dt * pace / (SOAKS_IN * phys.transit).max(1.0)).exp_m1();
+        self.poison_eaten -= soaks;
+        let cleared = (self.poison + soaks) * -(-phys.liver * resting / phys.resting * dt).exp_m1();
+        self.poison += soaks - cleared;
+        self.balance(cleared * TAKES_APART, &mut f);
+
         // Free amino acids beyond what the body holds are stripped of their
         // nitrogen and kept as sugar.
         let over = self.amino - phys.amino_capacity;
@@ -785,6 +838,8 @@ impl Animal {
             f.death = Some(Death::Dried);
         } else if suffocated {
             f.death = Some(Death::Suffocated);
+        } else if self.sickness() >= KILLS {
+            f.death = Some(Death::Poisoned);
         } else if warm && self.temperature > BODY_TEMPERATURE + HEAT_STROKE {
             f.death = Some(Death::Overheated);
         } else if warm
@@ -1044,6 +1099,7 @@ mod tests {
 
     fn newborn(g: &AnimalGenome) -> Animal {
         Animal::born(
+            g,
             1,
             0,
             0,
@@ -1052,7 +1108,6 @@ mod tests {
             0,
             0.5,
             g.offspring_needs(),
-            g.fluids as f64,
             1e9,
             if g.endothermy >= 0.5 { 310.0 } else { 300.0 },
             0,

@@ -15,7 +15,8 @@ use dirtbox_core::time::QUANTUM_SECONDS;
 use dirtbox_core::{SimTime, Vec3};
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_hw::{BudgetInputs, HardwareInfo, detect, recommend, speed_for_population};
-use dirtbox_organism::animal::{AnimalGenome, Death, FoodKind, PartKind};
+use dirtbox_organism::animal::brain::Act;
+use dirtbox_organism::animal::{Animal, AnimalGenome, Death, FoodKind, PartKind};
 use dirtbox_organism::{GrowthForm, KINDS, Place, PlantGenome, SLA, water};
 use dirtbox_planet::{Brush, BrushMode, Preset};
 use dirtbox_sim::{EvolutionSettings, MutationBoost, World};
@@ -2428,7 +2429,7 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                         100.0 * a.fat / r.genome.fat_capacity(a.lean).max(1e-30),
                         100.0 * a.water / a.full_water().max(1e-30),
                         a.temperature - 273.15,
-                        if a.dormant { " · shut down" } else { "" }
+                        doing(a, &r.genome)
                     ))
                     .weak()
                     .small(),
@@ -2596,9 +2597,9 @@ fn capitalised(name: &str) -> String {
 type SeedAnimal = (&'static str, fn() -> AnimalGenome);
 
 const SEED_ANIMALS: [SeedAnimal; 4] = [
-    ("Snails", AnimalGenome::grazer),
-    ("Deer", AnimalGenome::browser),
-    ("Desert hares", AnimalGenome::desert_hare),
+    ("Snails", AnimalGenome::snail),
+    ("Deer", AnimalGenome::deer),
+    ("Desert hares", AnimalGenome::hare),
     ("Filter feeders", AnimalGenome::filter_feeder),
 ];
 
@@ -2652,7 +2653,7 @@ fn animal_details(g: &AnimalGenome, parent: Option<u64>, born_year: f64) -> Stri
         })
         .collect();
     format!(
-        "{}\nAdult {} · newborn {} · breeds at {:.0}% of adult size\nBody: {}\n{} · best at {:.0} °C · repair {:.0}% · moving {:.0}% of the time\nWater: {}\n{}arose in year {:.1}",
+        "{}\nAdult {} · newborn {} · breeds at {:.0}% of adult size\nBody: {}\n{} · best at {:.0} °C · repair {:.0}%\nWater: {}\n{}\n{}arose in year {:.1}",
         animal_kind(g),
         mass_text(g.adult_mass as f64),
         mass_text(g.offspring_mass as f64),
@@ -2669,8 +2670,8 @@ fn animal_details(g: &AnimalGenome, parent: Option<u64>, born_year: f64) -> Stri
             g.temp_optimum - 273.15
         },
         g.repair * 100.0,
-        g.activity * 100.0,
         body_water(g),
+        mind_text(g),
         parent.map_or(String::new(), |p| format!("Descended from #{p}; ")),
         born_year
     )
@@ -2684,8 +2685,63 @@ fn died_label(why: Death) -> &'static str {
         Death::Overheated => "of heat",
         Death::Chilled => "of cold",
         Death::Suffocated => "without oxygen",
+        Death::Poisoned => "of poison",
         Death::Aged => "of age",
     }
+}
+
+/// What an animal's brain is made of, and what it hangs on most.
+fn mind_text(g: &AnimalGenome) -> String {
+    let b = &g.brain;
+    if b.is_empty() {
+        return format!(
+            "No brain: wanders {:.0}% of the time and eats what it finds",
+            g.activity * 100.0
+        );
+    }
+    let links: Vec<String> = b
+        .strongest(6)
+        .iter()
+        .map(|(from, to, weight)| {
+            let sign = if *weight < 0.0 { "−" } else { "+" };
+            format!("{from} → {to} {sign}{:.1}", weight.abs())
+        })
+        .collect();
+    format!(
+        "Brain: {} neurons, {} links ({} learn) · liver {:.0}% against poisons\n   strongest: {}",
+        b.neurons.len(),
+        b.synapses.len(),
+        b.plastic(),
+        g.detox * 100.0,
+        links.join(", ")
+    )
+}
+
+/// What an animal is up to, from the commands that its brain gives.
+fn doing(a: &Animal, g: &AnimalGenome) -> String {
+    let mut does = Vec::new();
+    if a.dormant {
+        does.push("shut down");
+    } else if a.ford.is_some() {
+        does.push("crossing a river");
+    } else if !g.brain.is_empty() {
+        let thrust = a.mind.thrust();
+        does.push(match thrust {
+            t if t < 0.05 => "standing",
+            t if t < 0.4 => "walking",
+            _ => "hurrying",
+        });
+        if a.mind.wants(Act::Eat) > 0.2 {
+            does.push("looking for food");
+        }
+        if a.mind.wants(Act::Drink) > 0.2 && a.bank.is_some() {
+            does.push("drinking");
+        }
+    }
+    if a.sickness() > 0.3 {
+        does.push("sick");
+    }
+    does.iter().map(|d| format!(" · {d}")).collect()
 }
 
 /// How an animal breathes, what it does with its water, and how dry it may get.
@@ -2759,7 +2815,7 @@ fn percent(share: f64) -> String {
 fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String {
     let (l, r, w) = g.allocation();
     format!(
-        "{} · grows to {} m · leaf pigment centred at {:.0} nm\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nWater: {}\nArose in year {:.1}{}",
+        "{} · grows to {} m · leaf pigment centred at {:.0} nm\nGrowth to leaves {:.0}%, roots {:.0}%, wood {:.0}% · seeds {:.0}% of surplus, {} g C each\nBest at {:.0} °C (±{:.0}) · survives {:.0} °C of frost · drought tolerance {:.0}%\n{} · nitrogen-fixing partners {:.0}% · land-adapted {:.0}%\nWater: {}\n{}\nArose in year {:.1}{}",
         g.form().label(),
         overlay::significant(g.max_height),
         g.pigment,
@@ -2780,9 +2836,36 @@ fn plant_details(g: &PlantGenome, parent: Option<u64>, born_year: f64) -> String
         g.nitrogen_fixing * 100.0,
         g.land * 100.0,
         water_ways(g),
+        defences(g),
         born_year,
         parent.map_or(String::new(), |p| format!(" from #{p}")),
     )
+}
+
+/// How a plant keeps off what would eat it.
+fn defences(g: &PlantGenome) -> String {
+    let scent = |x: f32, low: &'static str, high: &'static str| match x {
+        x if x < -0.3 => Some(low),
+        x if x > 0.3 => Some(high),
+        _ => None,
+    };
+    let smells: Vec<&str> = [
+        scent(g.scent[0], "resinous", "sweet"),
+        scent(g.scent[1], "grassy", "bitter"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let smells = if smells.is_empty() {
+        "faint".into()
+    } else {
+        smells.join(" and ")
+    };
+    let poison = match g.toxin {
+        t if t < 0.05 => "not poisonous".into(),
+        t => format!("{:.0}% poisonous", t * 100.0),
+    };
+    format!("Leaves: {poison}, scent {smells}")
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {

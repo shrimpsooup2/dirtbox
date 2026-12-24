@@ -7,6 +7,7 @@
 //! moment run in registration order, which keeps runs deterministic.
 
 pub mod hash;
+pub mod nursery;
 pub mod schedule;
 pub mod settings;
 pub mod world;

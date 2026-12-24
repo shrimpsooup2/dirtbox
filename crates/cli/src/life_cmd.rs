@@ -34,9 +34,9 @@ pub struct LifeRun {
 /// An animal archetype by name.
 pub fn animal_by_name(name: &str) -> Result<AnimalGenome, String> {
     match name {
-        "grazer" | "snail" => Ok(AnimalGenome::grazer()),
-        "browser" | "deer" => Ok(AnimalGenome::browser()),
-        "hare" | "desert-hare" => Ok(AnimalGenome::desert_hare()),
+        "grazer" | "snail" => Ok(AnimalGenome::snail()),
+        "browser" | "deer" => Ok(AnimalGenome::deer()),
+        "hare" | "desert-hare" => Ok(AnimalGenome::hare()),
         "filter" | "filter-feeder" => Ok(AnimalGenome::filter_feeder()),
         other => Err(format!(
             "unknown animals `{other}`: grazer, browser, hare or filter"

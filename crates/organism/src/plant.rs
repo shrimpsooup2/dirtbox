@@ -61,6 +61,12 @@ pub struct PlantGenome {
     /// 0–1: how well its seeds float. Water carries them far, but the float
     /// takes the place of food for the seedling.
     pub buoyancy: f32,
+    /// 0–1: poisons in its leaves, which sicken what eats them unless its liver
+    /// can take them apart. Making them costs carbon.
+    pub toxin: f32,
+    /// What its leaves smell and taste of, −1 to 1 on two scales. It means
+    /// nothing by itself, but animals can learn what it goes with.
+    pub scent: [f32; 2],
 }
 
 /// A kind of plant to sow: its name, and what grows its genome.
@@ -115,6 +121,8 @@ impl PlantGenome {
             air_channels: 0.0,
             salt_tolerance: g.salinity.clamp(0.0, SALTIEST),
             buoyancy: 0.0,
+            toxin: 0.0,
+            scent: [0.0, 0.0],
         }
     }
 
@@ -144,6 +152,8 @@ impl PlantGenome {
             air_channels: 0.0,
             salt_tolerance: 2.0,
             buoyancy: 0.0,
+            toxin: 0.0,
+            scent: [-0.4, -0.6],
         }
     }
 
@@ -172,6 +182,8 @@ impl PlantGenome {
             air_channels: 0.0,
             salt_tolerance: 2.0,
             buoyancy: 0.0,
+            toxin: 0.0,
+            scent: [0.1, -0.8],
         }
     }
 
@@ -200,6 +212,8 @@ impl PlantGenome {
             air_channels: 0.0,
             salt_tolerance: 2.0,
             buoyancy: 0.0,
+            toxin: 0.1,
+            scent: [-0.5, 0.4],
         }
     }
 
@@ -211,6 +225,8 @@ impl PlantGenome {
             frost_hardiness: 5.0,
             root_depth: 0.8,
             concentrates: 1.0,
+            toxin: 0.0,
+            scent: [0.3, -0.7],
             ..Self::grass()
         }
     }
@@ -226,6 +242,8 @@ impl PlantGenome {
             deciduous: 0.0,
             drought_tolerance: 0.4,
             root_depth: 1.2,
+            toxin: 0.3,
+            scent: [-0.9, 0.8],
             ..Self::tree()
         }
     }
@@ -242,6 +260,8 @@ impl PlantGenome {
             drought_tolerance: 0.6,
             nitrogen_fixing: 0.3,
             root_depth: 4.0,
+            toxin: 0.2,
+            scent: [0.5, 0.3],
             ..Self::tree()
         }
     }
@@ -258,6 +278,8 @@ impl PlantGenome {
             deciduous: 0.0,
             drought_tolerance: 0.7,
             root_depth: 2.5,
+            toxin: 0.3,
+            scent: [-0.2, 0.9],
             ..Self::tree()
         }
     }
@@ -273,6 +295,8 @@ impl PlantGenome {
             air_channels: 0.9,
             salt_tolerance: 8.0,
             buoyancy: 0.6,
+            toxin: 0.0,
+            scent: [-0.1, -0.4],
             ..Self::grass()
         }
     }
@@ -290,6 +314,8 @@ impl PlantGenome {
             salt_tolerance: 45.0,
             buoyancy: 0.9,
             deciduous: 0.0,
+            toxin: 0.3,
+            scent: [0.7, 0.6],
             ..Self::tree()
         }
     }
@@ -305,6 +331,8 @@ impl PlantGenome {
             air_channels: 0.6,
             salt_tolerance: 80.0,
             buoyancy: 0.5,
+            toxin: 0.1,
+            scent: [0.9, -0.2],
             ..Self::grass()
         }
     }
@@ -325,6 +353,8 @@ impl PlantGenome {
             root_depth: 0.3,
             succulence: 8.0,
             night_breathing: 1.0,
+            toxin: 0.1,
+            scent: [0.8, 0.1],
             ..Self::grass()
         }
     }
@@ -396,6 +426,9 @@ impl PlantGenome {
                 + (self.night_breathing - o.night_breathing).abs()
                 + (self.air_channels - o.air_channels).abs()
                 + 0.5 * (self.buoyancy - o.buoyancy).abs()
+                + (self.toxin - o.toxin).abs()
+                + 0.3 * (self.scent[0] - o.scent[0]).abs()
+                + 0.3 * (self.scent[1] - o.scent[1]).abs()
                 + 2.0 * (self.land - o.land).abs()) as f64
             + 0.3 * ln(self.root_depth, o.root_depth)
             + 0.5 * ln(self.succulence + 0.3, o.succulence + 0.3)
@@ -419,7 +452,7 @@ impl PlantGenome {
             let from_nothing = |v: f32, floor: f32, rng: &mut Rng| {
                 ((v + floor) as f64 * (rng.normal() * 0.35).exp()) as f32 - floor
             };
-            match rng.below(21) {
+            match rng.below(23) {
                 0 | 1 => g.max_height = logn(g.max_height, rng, 0.25).clamp(0.003, 120.0),
                 2 => g.leaf_share = unit(g.leaf_share, rng).max(0.02),
                 3 => g.root_share = unit(g.root_share, rng).max(0.02),
@@ -456,7 +489,12 @@ impl PlantGenome {
                     g.salt_tolerance =
                         from_nothing(g.salt_tolerance, 4.0, rng).clamp(0.0, SALTIEST);
                 }
-                _ => g.buoyancy = (g.buoyancy + n(rng, 0.12)).clamp(0.0, 1.0),
+                20 => g.buoyancy = (g.buoyancy + n(rng, 0.12)).clamp(0.0, 1.0),
+                21 => g.toxin = (g.toxin + n(rng, 0.1)).clamp(0.0, 1.0),
+                _ => {
+                    let k = rng.below(2) as usize;
+                    g.scent[k] = (g.scent[k] + n(rng, 0.2)).clamp(-1.0, 1.0);
+                }
             }
         }
         g

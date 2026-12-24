@@ -20,14 +20,22 @@ use dirtbox_planet::noise::Noise3;
 
 use crate::places::{Place, Site};
 
-/// Width of hills and hollows, relative to a cell's radius.
+/// Width of hills and hollows, and of thickets and clearings, relative to a
+/// cell's radius.
 const HOLLOWS: f64 = 0.5;
+const THICKETS: f64 = 0.15;
+/// Width of the stands in which one kind of plant prevails, and the share of the
+/// others that grows mixed in among it.
+const STANDS: f64 = 0.4;
+const MIXED: f64 = 0.15;
 /// Spots of each cell that are looked at to rank the others.
 const LOOKS: usize = 64;
-/// Seed of the map, beside the world's.
+/// Seeds of the maps, beside the world's.
 const MAP: u64 = 0x11E0;
+const GROWTH: u64 = 0x9C07;
+const KINDS: u64 = 0x57A2;
 
-/// The hills and hollows of every cell.
+/// The hills and hollows of every cell, or the good and bad ground for plants.
 pub struct Relief {
     noise: Noise3,
     /// Hollows per unit of length on the unit sphere.
@@ -116,14 +124,34 @@ impl Flat {
         let k = self.radius / self.centre.dot(p).max(1e-9);
         [self.east.dot(p) * k, self.north.dot(p) * k]
     }
+
+    /// The direction `h` on the same map.
+    pub fn along(&self, h: Vec3) -> [f64; 2] {
+        [self.east.dot(h), self.north.dot(h)]
+    }
 }
 
 impl Relief {
+    /// Hills and hollows.
     pub fn new(grid: &GeodesicGrid, seed: u64) -> Self {
+        Self::with(grid, seed ^ MAP, HOLLOWS)
+    }
+
+    /// Where plants stand first when there are too few to cover the ground.
+    pub fn thickets(grid: &GeodesicGrid, seed: u64) -> Self {
+        Self::with(grid, seed ^ GROWTH, THICKETS)
+    }
+
+    /// Which kind of plant prevails where.
+    pub fn stands(grid: &GeodesicGrid, seed: u64) -> Self {
+        Self::with(grid, seed ^ KINDS, STANDS)
+    }
+
+    fn with(grid: &GeodesicGrid, seed: u64, width: f64) -> Self {
         let mean_radius = (4.0 / grid.cell_count() as f64).sqrt();
         let mut relief = Self {
-            noise: Noise3::new(seed ^ MAP),
-            pitch: 1.0 / (HOLLOWS * mean_radius),
+            noise: Noise3::new(seed),
+            pitch: 1.0 / (width * mean_radius),
             heights: Vec::new(),
         };
         relief.heights = grid
@@ -166,6 +194,44 @@ impl Relief {
         };
         ((above as f64 - 0.5 + part) / LOOKS as f64).clamp(0.0, 1.0)
     }
+}
+
+/// How much more grows at a spot than on the average ground of its place, when
+/// the plants there have so much leaf `area`, m² m⁻². Dense vegetation covers
+/// everything; where plants are few they stand together, with bare ground
+/// between them. `rank` tells how good a spot it is, 0 being the best.
+pub fn clump(area: f64, rank: impl FnOnce() -> f64) -> f64 {
+    let covered = 1.0 - (-area).exp();
+    if covered > 0.99 {
+        return 1.0;
+    }
+    // Guard: however few they are, they stand on some ground.
+    let covered = covered.max(1e-3);
+    if rank() < covered { 1.0 / covered } else { 0.0 }
+}
+
+/// How much more of each kind of plant grows at a spot than on average, for kinds
+/// that make up these `shares` of the leaves around (they sum to 1). Kinds grow
+/// in stands of their own: `rank` tells whose the spot is. The mean over all
+/// spots is 1 for every kind.
+pub fn mosaic(shares: &[f64], rank: f64) -> Vec<f64> {
+    let mut upto = 0.0;
+    let mut whose = shares.len().saturating_sub(1);
+    for (k, share) in shares.iter().enumerate() {
+        upto += share;
+        if rank < upto {
+            whose = k;
+            break;
+        }
+    }
+    shares
+        .iter()
+        .enumerate()
+        .map(|(k, share)| match k == whose {
+            true => MIXED + (1.0 - MIXED) / share.max(1e-9),
+            false => MIXED,
+        })
+        .collect()
 }
 
 /// What lies at the spot of `rank` in `cell`: lakes in the lowest places, then
@@ -307,13 +373,15 @@ pub fn downstream(
     }
 }
 
-/// Distance from `p` to the nearest of `rivers`, m, and the river.
-pub fn nearest(rivers: impl Iterator<Item = Reach>, p: [f64; 2]) -> Option<(f64, River)> {
+/// Distance from `p` to the nearest of `rivers`, m, the way there (east and
+/// north, m), and the river.
+pub fn nearest(rivers: impl Iterator<Item = Reach>, p: [f64; 2]) -> Option<(f64, [f64; 2], River)> {
     rivers
         .map(|r| {
             let [x, y] = r.end;
             let s = ((p[0] * x + p[1] * y) / (x * x + y * y).max(1e-300)).clamp(0.0, 1.0);
-            ((p[0] - s * x).hypot(p[1] - s * y), r.river)
+            let way = [s * x - p[0], s * y - p[1]];
+            (way[0].hypot(way[1]), way, r.river)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
@@ -322,6 +390,26 @@ pub fn nearest(rivers: impl Iterator<Item = Reach>, p: [f64; 2]) -> Option<(f64,
 mod tests {
     use super::*;
     use dirtbox_core::Rng;
+
+    #[test]
+    fn clumps_and_stands_keep_the_mean() {
+        let n = 20_000;
+        for area in [0.05, 0.5, 3.0, 9.0] {
+            let sum: f64 = (0..n)
+                .map(|k| clump(area, || (k as f64 + 0.5) / n as f64))
+                .sum();
+            assert!((sum / n as f64 - 1.0).abs() < 0.01, "{area}: {sum}");
+        }
+        let shares = [0.6, 0.3, 0.1];
+        let mut sums = [0.0; 3];
+        for k in 0..n {
+            let there = mosaic(&shares, (k as f64 + 0.5) / n as f64);
+            for (sum, x) in sums.iter_mut().zip(there) {
+                *sum += x / n as f64;
+            }
+        }
+        assert!(sums.iter().all(|s| (s - 1.0).abs() < 0.01), "{sums:?}");
+    }
 
     #[test]
     fn ranks_share_out_every_cell_evenly() {
@@ -391,7 +479,7 @@ mod tests {
         let m = from([10.0, 50.0], [-10.0, 50.0]).unwrap();
         assert!(m.reach.source == 2 && !m.leftward);
         assert!(from([-10.0, -10.0], [-50.0, 90.0]).is_none());
-        let (far, _) = nearest(reaches.iter().copied(), [50.0, -7.0]).unwrap();
+        let (far, ..) = nearest(reaches.iter().copied(), [50.0, -7.0]).unwrap();
         assert!((far - 7.0).abs() < 1e-12);
     }
 }

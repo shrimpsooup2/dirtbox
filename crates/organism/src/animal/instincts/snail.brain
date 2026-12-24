@@ -1,0 +1,19 @@
+# Instincts of a browser, raised by `dirtbox nursery` in 20 rounds.
+brain trace 7864 pleasure 0.947 pain 1.000
+neuron thrust lag 37.8 bias -0.811
+neuron turn lag 12.1 bias 0.039
+neuron eat lag 61.3 bias 0.371
+neuron drink lag 33.3 bias 0.047
+neuron plunge lag 49.7 bias -0.229
+neuron n5 lag 21.7 bias 0.000
+gut -> thrust -1.330
+scent-b -> turn -1.346
+drink -> thrust 1.295
+smells-food-right -> eat -1.434 learns 0.427
+smells-food-right -> n5 1.623
+afloat -> plunge -1.523
+gut -> plunge -1.858
+thirst -> plunge -0.378
+n5 -> turn -1.021 learns -0.774
+rises-right -> eat -0.238
+sees-water-left -> n5 1.665 learns 0.098

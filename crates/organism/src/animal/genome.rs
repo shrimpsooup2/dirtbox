@@ -4,6 +4,15 @@
 
 use dirtbox_core::Rng;
 
+use super::brain::BrainGene;
+
+/// Share of mutations that change the brain of an animal that has one (a third
+/// of a mammal's genes are at work mainly there).
+const BRAINY: f64 = 0.35;
+/// Chance that a structural mutation wires up the neurons of an animal that has
+/// had no brain.
+const WAKES: f64 = 0.1;
+
 /// What a body part does. Every part has mass, upkeep and a build cost; what
 /// it is good for comes from physics, not from rules about its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -34,11 +43,11 @@ pub enum PartKind {
     /// Shell or plates: protection (and weight). A body that sits still can
     /// draw back behind them.
     Armour,
-    /// Light sensing (used once brains exist).
+    /// Sees: the bigger the eyes, the further.
     Eye,
-    /// Smell and taste (used once brains exist).
+    /// Smells: the more skin it has for it, the further.
     Chemoreceptor,
-    /// Neurons (used once brains exist); very costly per gram.
+    /// The tissue that a brain runs on; very costly per gram.
     Neural,
     /// Makes offspring.
     Gonad,
@@ -152,8 +161,8 @@ pub struct AnimalGenome {
     pub temp_optimum: f32,
     /// Energy put into repairing damage, 0–1: slows ageing, costs upkeep.
     pub repair: f32,
-    /// How it moves when there is no brain yet (Phase 4): share of time
-    /// moving, and how often it turns (random-walk forager).
+    /// How it moves when it has no brain: share of time moving, and how often
+    /// it turns (random-walk forager).
     pub activity: f32,
     pub turning: f32,
     /// Salt in its body fluids, g/kg (sea water has 35, vertebrates about 10).
@@ -165,6 +174,9 @@ pub struct AnimalGenome {
     /// How much of that is left when it shuts down and waits for water: 0 for
     /// never, 1 for at once.
     pub dormancy: f32,
+    /// How fast its liver takes poisons apart, 0–1. The enzymes cost upkeep.
+    pub detox: f32,
+    pub brain: BrainGene,
 }
 
 impl AnimalGenome {
@@ -234,6 +246,8 @@ impl AnimalGenome {
             // sit droughts out behind a sealed door.
             drying: 0.55,
             dormancy: 0.5,
+            detox: 0.3,
+            brain: BrainGene::default(),
         }
     }
 
@@ -289,6 +303,8 @@ impl AnimalGenome {
             waste: 0.5,
             drying: 0.3,
             dormancy: 0.0,
+            detox: 0.3,
+            brain: BrainGene::default(),
         }
     }
 
@@ -321,13 +337,44 @@ impl AnimalGenome {
             waste: 0.0,
             drying: 0.3,
             dormancy: 0.0,
+            detox: 0.0,
+            brain: BrainGene::default(),
+        }
+    }
+
+    /// A snail with the instincts that the nursery raised for it.
+    pub fn snail() -> Self {
+        Self::grazer().with_instincts(include_str!("instincts/snail.brain"))
+    }
+
+    /// A deer with the instincts that the nursery raised for it.
+    pub fn deer() -> Self {
+        Self::browser().with_instincts(include_str!("instincts/deer.brain"))
+    }
+
+    /// A desert hare, which has a deer's instincts.
+    pub fn hare() -> Self {
+        Self::desert_hare().with_instincts(include_str!("instincts/deer.brain"))
+    }
+
+    /// The same body with a brain that is written down (see
+    /// [`BrainGene::read`]).
+    fn with_instincts(self, brain: &str) -> Self {
+        Self {
+            brain: BrainGene::read(brain).expect("the brains that come along can be read"),
+            ..self
         }
     }
 
     /// A copy with one or two changes: a part's size or parameters, a life
-    /// history gene, or (structural) a part duplicated or lost.
+    /// history gene, or (structural) a part duplicated or lost; or a change to
+    /// the brain, which takes many genes to build.
     pub fn mutant(&self, rng: &mut Rng, structural: bool) -> AnimalGenome {
         let mut g = self.clone();
+        if !g.brain.is_empty() && rng.chance(BRAINY) {
+            g.brain.mutate(rng, structural);
+            return g;
+        }
         if structural && !g.parts.is_empty() {
             let k = rng.below(g.parts.len() as u64) as usize;
             if rng.chance(0.6) {
@@ -345,12 +392,15 @@ impl AnimalGenome {
                 g.parts
                     .push(part(kind, 0.01, rng.f64() as f32, rng.f64() as f32));
             }
+            if g.brain.is_empty() && g.has(PartKind::Neural) && rng.chance(WAKES) {
+                g.brain = BrainGene::random(rng, 3);
+            }
             return g;
         }
         let n = |rng: &mut Rng, sd: f64| (rng.normal() * sd) as f32;
         let logn = |v: f32, rng: &mut Rng, sd: f64| (v as f64 * (rng.normal() * sd).exp()) as f32;
         for _ in 0..1 + rng.below(2) {
-            match rng.below(12) {
+            match rng.below(13) {
                 0..=2 if !g.parts.is_empty() => {
                     let k = rng.below(g.parts.len() as u64) as usize;
                     let p = &mut g.parts[k];
@@ -383,6 +433,7 @@ impl AnimalGenome {
                     0 => g.drying = (g.drying + n(rng, 0.04)).clamp(0.1, 0.9),
                     _ => g.dormancy = (g.dormancy + n(rng, 0.06)).clamp(0.0, 1.0),
                 },
+                11 => g.detox = (g.detox + n(rng, 0.08)).clamp(0.0, 1.0),
                 _ => {
                     if rng.chance(0.5) {
                         g.activity = (g.activity + n(rng, 0.05)).clamp(0.0, 1.0);
@@ -411,7 +462,9 @@ impl AnimalGenome {
             + ln(self.fluids, o.fluids)
             + ((self.waste - o.waste).abs()
                 + (self.drying - o.drying).abs()
-                + (self.dormancy - o.dormancy).abs()) as f64
+                + (self.dormancy - o.dormancy).abs()
+                + (self.detox - o.detox).abs()) as f64
+            + self.brain.distance(&o.brain)
     }
 }
 
@@ -435,5 +488,17 @@ mod tests {
             assert!(!g.parts.is_empty());
         }
         assert!(g.distance(&AnimalGenome::browser()) > 0.0);
+    }
+
+    #[test]
+    fn the_kinds_that_can_be_released_have_brains_that_work() {
+        for g in [
+            AnimalGenome::snail(),
+            AnimalGenome::deer(),
+            AnimalGenome::hare(),
+        ] {
+            assert!(!g.brain.is_empty() && g.has(PartKind::Neural));
+            assert!(!g.brain.synapses.is_empty());
+        }
     }
 }

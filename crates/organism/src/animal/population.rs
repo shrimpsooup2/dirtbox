@@ -74,6 +74,9 @@ pub struct AnimalContext<'a> {
     pub coarsest: StepLevel,
     pub mutation_multiplier: f64,
     pub structural_multiplier: f64,
+    /// Whether each animal stands for itself alone, and not for the many real
+    /// ones that the living surface has no room for.
+    pub alone: bool,
 }
 
 /// Running totals since the world began.
@@ -86,25 +89,29 @@ pub struct AnimalTotals {
     pub overheated: u64,
     pub suffocated: u64,
     pub chilled: u64,
+    pub poisoned: u64,
     /// Rivers crossed.
     pub crossings: u64,
     /// Water drunk by the simulated animals themselves, kg.
     pub drunk: f64,
     /// Food eaten by the simulated animals themselves, by `FoodKind`, mol C.
     pub eaten: [f64; 3],
+    /// Poison in it, as mol C of the most poisonous leaves.
+    pub poison: f64,
     /// Food taken from the world by all the animals they stand for, mol C.
     pub removed: [f64; 3],
 }
 
 impl AnimalTotals {
     /// How many have died, and of what.
-    pub fn deaths(&self) -> [(Death, u64); 6] {
+    pub fn deaths(&self) -> [(Death, u64); 7] {
         [
             (Death::Starved, self.starved),
             (Death::Dried, self.dried),
             (Death::Overheated, self.overheated),
             (Death::Chilled, self.chilled),
             (Death::Suffocated, self.suffocated),
+            (Death::Poisoned, self.poisoned),
             (Death::Aged, self.aged),
         ]
     }
@@ -136,8 +143,9 @@ pub struct Animals {
     next_serial: u64,
     /// Living-surface scale in use (0 until animals first arrive).
     scale: f64,
-    /// Where the hollows of the living surface are, once animals live on it.
-    relief: Option<Relief>,
+    /// Where the hollows of the living surface are, where its plants stand
+    /// thickest and which prevails where, once animals live on it.
+    ground: Option<[Relief; 3]>,
     totals: AnimalTotals,
 }
 
@@ -192,6 +200,14 @@ pub(super) fn turn(p: Vec3, h: Vec3, angle: f64) -> Vec3 {
     (h2 - p * p.dot(h2)).normalized()
 }
 
+fn ground(ctx: &AnimalContext, seed: u64) -> [Relief; 3] {
+    [
+        Relief::new(ctx.grid, seed),
+        Relief::thickets(ctx.grid, seed),
+        Relief::stands(ctx.grid, seed),
+    ]
+}
+
 fn random_heading(p: Vec3, rng: &mut Rng) -> Vec3 {
     let (e, n) = dirtbox_grid::east_north_at(p);
     let a = rng.f64() * std::f64::consts::TAU;
@@ -207,7 +223,7 @@ impl Animals {
             animals: Vec::new(),
             next_serial: 0,
             scale: 0.0,
-            relief: None,
+            ground: None,
             totals: AnimalTotals::default(),
         }
     }
@@ -254,6 +270,11 @@ impl Animals {
     /// The finest step level anyone is on (the population's cadence).
     pub fn finest_level(&self) -> Option<u8> {
         self.animals.iter().map(|a| a.level).min()
+    }
+
+    /// When the next of them is due, quanta of sim time.
+    pub fn next_due(&self) -> Option<u64> {
+        self.animals.iter().map(|a| a.next).min()
     }
 
     /// The animals in one cell.
@@ -333,9 +354,7 @@ impl Animals {
             return (EMPTY_LINEAGE, change);
         }
         self.ensure_scale(ctx, &genome, cells[0]);
-        let relief = self
-            .relief
-            .get_or_insert_with(|| Relief::new(ctx.grid, self.seed));
+        let [relief, ..] = self.ground.get_or_insert_with(|| ground(ctx, self.seed));
         let lean = (genome.maturity as f64 * genome.adult_lean()).max(genome.offspring_lean());
         let body = Brood {
             count: 1,
@@ -345,11 +364,12 @@ impl Animals {
         };
         let level = ctx.coarsest;
         let q = level.quanta();
-        let fluids = genome.fluids as f64;
         let warm = genome.endothermy >= 0.5;
         let speed = |m| Physiology::new(&genome, lean, 0.0, m, 1.0).top_speed;
         let swims = speed(Medium::Water) > speed(Medium::Land);
-        let id = self.registry.insert(genome, None, ctx.planet_seconds);
+        let id = self
+            .registry
+            .insert(genome.clone(), None, ctx.planet_seconds);
         let mut rng = Rng::stream(self.seed, INTRODUCE_DOMAIN, self.next_serial, ctx.now);
         for i in 0..count {
             let cell = cells[i % cells.len()];
@@ -377,6 +397,7 @@ impl Animals {
             let fate = -(1.0 - rng.f64()).ln();
             self.next_serial += 1;
             let mut animal = Animal::born(
+                &genome,
                 self.next_serial,
                 id,
                 0,
@@ -385,7 +406,6 @@ impl Animals {
                 here,
                 rank,
                 body,
-                fluids,
                 fate,
                 warmth(warm, surroundings(ctx.climate, ctx.terrain, here)),
                 ctx.now,
@@ -413,10 +433,8 @@ impl Animals {
             return change;
         }
         let mixed = life.params.mixed_layer;
-        let relief = self
-            .relief
-            .get_or_insert_with(|| Relief::new(ctx.grid, self.seed));
-        let w = Stepper::new(ctx, relief, self.seed, self.scale, mixed);
+        let ground = self.ground.get_or_insert_with(|| ground(ctx, self.seed));
+        let w = Stepper::new(ctx, ground, self.seed, self.scale, mixed);
         let mut world = World {
             vegetation,
             life,
@@ -471,6 +489,7 @@ impl Animals {
                     Death::Overheated => totals.overheated += 1,
                     Death::Chilled => totals.chilled += 1,
                     Death::Suffocated => totals.suffocated += 1,
+                    Death::Poisoned => totals.poisoned += 1,
                 }
                 dead[i] = true;
                 deaths += 1;
@@ -491,6 +510,7 @@ impl Animals {
             let warm = genome.endothermy >= 0.5 && !parent_warm;
             self.next_serial += 1;
             let mut young = Animal::born(
+                genome,
                 self.next_serial,
                 lineage,
                 parent.generation + 1,
@@ -499,7 +519,6 @@ impl Animals {
                 parent.cell,
                 parent.rank,
                 nb.brood,
-                genome.fluids as f64,
                 nb.fate,
                 warmth(warm, parent.temperature),
                 ctx.now,
@@ -544,6 +563,7 @@ impl Animals {
         write(self.totals.overheated);
         write(self.totals.chilled);
         write(self.totals.suffocated);
+        write(self.totals.poisoned);
         write(self.totals.crossings);
         for a in &self.animals {
             write(a.serial);
@@ -575,6 +595,9 @@ impl Animals {
                 a.age,
                 a.damage,
                 a.breathless,
+                a.poison_eaten,
+                a.poison,
+                a.bank.unwrap_or(-1.0),
                 a.hazard,
                 a.temperature,
                 a.water,
@@ -585,6 +608,8 @@ impl Animals {
             for v in a.gut {
                 write(v.to_bits());
             }
+            write(a.edge as u64);
+            a.mind.hash_words(write);
         }
         write(self.registry.total_ever());
     }

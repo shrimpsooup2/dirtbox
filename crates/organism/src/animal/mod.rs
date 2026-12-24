@@ -3,6 +3,7 @@
 //! living surface (§12.4).
 
 pub mod body;
+pub mod brain;
 pub mod genome;
 pub mod individual;
 pub mod population;

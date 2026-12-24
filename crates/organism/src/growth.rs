@@ -103,6 +103,9 @@ const LEAF_LIFE: f64 = 3.0;
 /// season: leaves that live three times as long weigh about twice as much
 /// (Wright et al. 2004).
 const LASTING_LEAF: f64 = 1.0;
+/// Poisons of the best defended leaves, mol C per mol C of the working leaf
+/// (tannins, alkaloids and the like make up a few to twenty percent of leaves).
+const POISONS: f64 = 0.1;
 /// Share of its fine roots that a plant sheds each year.
 const ROOTS_SHED: f64 = 0.5;
 /// Fine roots that draw most of the water the leaves can use, mol C per mol C
@@ -318,10 +321,15 @@ pub(crate) fn wood_coefficient(g: &PlantGenome, gravity: f64, place: Place, ocea
 }
 
 /// Tissue that a plant's leaves need besides the part that works, mol C per
-/// mol C: flesh to hold stored water, and what makes evergreen leaves tough
-/// enough to last.
+/// mol C: flesh to hold stored water, what makes evergreen leaves tough enough
+/// to last, and poisons.
 pub(crate) fn flesh_per_leaf(g: &PlantGenome) -> f64 {
-    stores_per_leaf(g) + LASTING_LEAF * (1.0 - g.deciduous as f64)
+    stores_per_leaf(g) + LASTING_LEAF * (1.0 - g.deciduous as f64) + poison_per_leaf(g)
+}
+
+/// Poisons in the leaves, mol C per mol C.
+pub(crate) fn poison_per_leaf(g: &PlantGenome) -> f64 {
+    POISONS * g.toxin as f64
 }
 
 /// The part of it that stores water, and so has to be kept alive.

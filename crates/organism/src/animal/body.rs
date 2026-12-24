@@ -123,6 +123,19 @@ const CELLS_BURN: f64 = 1.7;
 /// others: they make protective sugars and proteins.
 const SPARED_BY_DRYING: f64 = 0.2;
 
+/// How far eyes make out what grows and where water lies in daylight, m for 1 kg
+/// of them: detail goes with their width (a deer sees a kilometre far).
+const SEES: f64 = 2000.0;
+/// How far a nose smells it, m for 1 kg of its lining: what it catches goes with
+/// the area (a deer 200 m, a snail 3 m).
+const SMELLS: f64 = 800.0;
+/// Poison that a liver takes apart, relative to what is in the body, per J that
+/// each kg of body burns, for one with few enzymes for it and as many again as
+/// come with the gene; and the upkeep of those, relative to the body's.
+const LIVER: f64 = 5e-5;
+const LIVER_AT_LEAST: f64 = 0.2;
+const LIVER_UPKEEP: f64 = 0.1;
+
 /// Where the body is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Medium {
@@ -165,6 +178,14 @@ pub struct Physiology {
     pub glycogen_capacity: f64,
     pub amino_capacity: f64,
     pub fat_capacity: f64,
+    /// How far it sees in daylight and how far it smells, m (0 without the
+    /// organs).
+    pub sight: f64,
+    pub smell: f64,
+    /// Neural tissue, kg per kg^¾ of body.
+    pub nerves: f64,
+    /// Share of the poison in its body that the liver takes apart at rest, s⁻¹.
+    pub liver: f64,
     /// What it can do with water, salt and oxygen.
     pub water: Waterworks,
 }
@@ -194,7 +215,8 @@ impl Physiology {
             * lean.powf(0.75)
             * (ECTOTHERM_FACTOR + (1.0 - ECTOTHERM_FACTOR) * warm)
             * (1.0 + 0.3 * g.repair as f64)
-            * (1.0 + SPARED_BY_DRYING * g.drying as f64);
+            * (1.0 + SPARED_BY_DRYING * g.drying as f64)
+            * (1.0 + LIVER_UPKEEP * g.detox as f64);
 
         // Heat leaks through the skin (area ~0.1·M^2/3 m²) across a boundary
         // layer, fur or feathers (still air in a pelt conducts ~0.04 W m⁻¹ K⁻¹),
@@ -293,6 +315,10 @@ impl Physiology {
             glycogen_capacity: GLYCOGEN_PER_KG * lean,
             amino_capacity: AMINO_PER_KG * lean,
             fat_capacity: fat_gene / lean_total * lean / FAT_KG_PER_C,
+            sight: SEES * (share(PartKind::Eye) * lean).cbrt(),
+            smell: SMELLS * (share(PartKind::Chemoreceptor) * lean).cbrt().powi(2),
+            nerves: share(PartKind::Neural) * lean / mass.powf(0.75),
+            liver: LIVER * (LIVER_AT_LEAST + g.detox as f64) * resting / mass,
         };
         body.top_speed = body.speed_on(power);
         body

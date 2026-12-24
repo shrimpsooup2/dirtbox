@@ -13,3 +13,4 @@ dirtbox-climate.workspace = true
 dirtbox-chemistry.workspace = true
 dirtbox-organism.workspace = true
 dirtbox-geology.workspace = true
+rayon = "1.10"

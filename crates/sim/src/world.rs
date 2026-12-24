@@ -352,6 +352,7 @@ impl WorldState {
             coarsest: self.time_model.coarsest_step,
             mutation_multiplier: self.evolution.mutation_multiplier,
             structural_multiplier: self.evolution.structural_multiplier,
+            alone: false,
         };
         let change = self
             .animals
@@ -381,10 +382,56 @@ impl WorldState {
             coarsest: self.time_model.coarsest_step,
             mutation_multiplier: self.evolution.mutation_multiplier,
             structural_multiplier: self.evolution.structural_multiplier,
+            alone: false,
         };
         let (id, change) = self.animals.introduce(&ctx, cells, genome, count);
         change.apply(&mut self.planet);
         id
+    }
+
+    /// Steps `animals` that are not of this world until `until` on a clock of
+    /// their own, which starts at zero now, while the world around them stands
+    /// still. Each of them stands for itself alone, so they hardly leave a
+    /// trace. For trials (see [`crate::nursery`]); neither what they take nor
+    /// what they leave is booked.
+    pub fn step_apart(&mut self, animals: &mut Animals, until: SimTime) {
+        while let Some(now) = animals.next_due().filter(|&q| q <= until.quanta()) {
+            let (ctx, (vegetation, life)) = self.apart(SimTime::from_quanta(now));
+            animals.step(&ctx, vegetation, life);
+        }
+    }
+
+    /// Sets down `count` animals among `animals` that are not of this world.
+    pub fn release(
+        &mut self,
+        animals: &mut Animals,
+        cells: &[CellId],
+        genome: AnimalGenome,
+        count: usize,
+        now: SimTime,
+    ) -> LineageId {
+        let (ctx, _) = self.apart(now);
+        animals.introduce(&ctx, cells, genome, count).0
+    }
+
+    fn apart(&mut self, now: SimTime) -> (AnimalContext<'_>, (&mut Vegetation, &mut Biosphere)) {
+        let ctx = AnimalContext {
+            grid: &self.grid,
+            terrain: &self.terrain,
+            climate: &self.climate,
+            planet: &self.planet,
+            now: now.quanta(),
+            planet_seconds: self.planet_clock.planet_seconds_at(self.now)
+                + now.seconds() * self.time_model.season_speed,
+            plant_rate: self.vegetation.params.time_lapse * self.time_model.season_speed,
+            microbe_rate: self.time_model.season_speed,
+            finest: self.time_model.finest_step,
+            coarsest: self.time_model.coarsest_step,
+            mutation_multiplier: self.evolution.mutation_multiplier,
+            structural_multiplier: self.evolution.structural_multiplier,
+            alone: true,
+        };
+        (ctx, (&mut self.vegetation, &mut self.life))
     }
 
     /// Plant years per planet year (see `VegetationParams::time_lapse`).

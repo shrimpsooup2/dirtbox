@@ -114,6 +114,17 @@ pub struct Cohort {
     pub spread: f64,
 }
 
+/// What a cohort offers those who eat leaves.
+#[derive(Clone, Copy, Debug)]
+pub struct Forage {
+    /// Its place in the cell's list, and its lineage.
+    pub cohort: usize,
+    pub lineage: LineageId,
+    /// Leaves within reach, and all that it has, mol C per m² of cell.
+    pub leaves: f64,
+    pub all: f64,
+}
+
 impl Cohort {
     /// A young cohort holding `carbon` mol C m⁻² in tissues, at the size that
     /// its seed gives it on an Earth-like world.
@@ -379,38 +390,60 @@ impl Vegetation {
 
     /// The same of the plants in one place of the cell only.
     pub fn leaves_at(&self, cell: CellId, place: Place, reach: f64) -> f64 {
-        self.cells[cell as usize]
-            .iter()
-            .filter(|c| c.place == place)
-            .map(|c| within(c, reach))
-            .sum()
+        self.forage(cell, place, reach).map(|f| f.leaves).sum()
     }
 
-    /// Eats up to `amount` mol C per m² of cell of the leaves within `reach` in
-    /// one place of it, from each cohort in proportion to what it offers.
-    /// Returns what was taken: (mol C m⁻², mol N m⁻², kg of water m⁻²). The
-    /// plants keep their stems and roots and regrow leaves from their stores.
-    pub fn graze(
-        &mut self,
+    /// What each cohort in one place of a cell offers an eater that reaches
+    /// `reach` m above the ground.
+    pub fn forage(
+        &self,
         cell: CellId,
         place: Place,
         reach: f64,
+    ) -> impl Iterator<Item = Forage> + '_ {
+        let cohorts = self.cells[cell as usize].iter().enumerate();
+        cohorts
+            .filter(move |(_, c)| c.place == place)
+            .map(move |(cohort, c)| Forage {
+                cohort,
+                lineage: c.lineage,
+                leaves: c.leaf * (reach / c.height.max(1e-6)).min(1.0),
+                all: c.leaf,
+            })
+    }
+
+    /// Leaf area in one place of a cell, m² per m² of that place: all of it, and
+    /// what lies within `reach` m of the ground.
+    pub fn leaf_area_at(&self, cell: CellId, place: Place, reach: f64) -> [f64; 2] {
+        let share = self.sites[cell as usize].shares[place.index()];
+        let (mut all, mut low) = (0.0, 0.0);
+        let here = self.cells[cell as usize].iter();
+        for c in here.filter(|c| c.place == place) {
+            all += c.leaf;
+            low += c.leaf * (reach / c.height.max(1e-6)).min(1.0);
+        }
+        // Guard: a place too small to be on the map holds nothing.
+        let per = if share > 1e-6 { SLA / share } else { 0.0 };
+        [all * per, low * per]
+    }
+
+    /// Eats up to `amount` mol C per m² of cell of one cohort's leaves within
+    /// `reach`. Returns what was taken: (mol C m⁻², mol N m⁻², kg of water
+    /// m⁻²). The plants keep their stems and roots and regrow leaves from their
+    /// stores.
+    pub fn graze(
+        &mut self,
+        cell: CellId,
+        cohort: usize,
+        reach: f64,
         amount: f64,
     ) -> (f64, f64, f64) {
-        let offered = self.leaves_at(cell, place, reach);
-        if offered <= 0.0 || amount <= 0.0 {
-            return (0.0, 0.0, 0.0);
-        }
+        let c = &mut self.cells[cell as usize][cohort];
+        let offered = c.leaf * (reach / c.height.max(1e-6)).min(1.0);
         // Guard: never more than is there.
-        let share = (amount / offered).min(1.0);
-        let (mut taken, mut juice) = (0.0, 0.0);
-        let here = self.cells[cell as usize].iter_mut();
-        for c in here.filter(|c| c.place == place) {
-            let bite = within(c, reach) * share;
-            c.leaf -= bite;
-            taken += bite;
-            juice += bite * SLA * water::held(self.registry.genome(c.lineage));
-        }
+        let taken = amount.clamp(0.0, offered);
+        c.leaf -= taken;
+        let juice = taken * SLA * water::held(self.registry.genome(c.lineage));
         (taken, taken / LEAF_CN, juice)
     }
 
@@ -1074,10 +1107,4 @@ pub(crate) fn absorb(a: &mut Cohort, b: Cohort) {
     a.root += b.root;
     a.store += b.store;
     a.age = a.age.max(b.age);
-}
-
-/// Leaves of a cohort that a mouth within `reach` m of the ground can get at,
-/// mol C m⁻².
-fn within(c: &Cohort, reach: f64) -> f64 {
-    c.leaf * (reach / c.height.max(1e-6)).min(1.0)
 }

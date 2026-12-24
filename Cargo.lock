@@ -499,6 +499,7 @@ dependencies = [
  "dirtbox-grid",
  "dirtbox-organism",
  "dirtbox-planet",
+ "rayon",
 ]
 
 [[package]]

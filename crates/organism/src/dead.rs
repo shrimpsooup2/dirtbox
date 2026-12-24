@@ -16,6 +16,11 @@ const PEAT_FORMS: f64 = 0.01;
 /// Peat that rots per year at 20 °C, in wet ground and where it has drained.
 const PEAT_ROTS_WET: f64 = 0.0006;
 const PEAT_ROTS_DRY: f64 = 0.03;
+/// Share of the litter that lies on top, where animals can pick it up: last
+/// season's leaves. The rest is dead roots, wood and humus in the soil (Earth's
+/// ground holds ~50 Gt C in litter, and some 800 Gt in the soil that turns over
+/// within decades).
+const ON_TOP: f64 = 0.06;
 /// Carbon in peat, mol m⁻³ (55 kg C m⁻³).
 const PEAT_CARBON: f64 = 4_600.0;
 
@@ -91,13 +96,15 @@ impl Dead {
         self.litter_n += nitrogen * (1.0 - self.marsh);
     }
 
-    /// Carbon in the litter of one place, mol per m² of cell.
-    pub fn lies_in(&self, place: Place) -> f64 {
-        match place {
-            Place::Ground | Place::Shore => self.litter,
-            Place::Marsh => self.bog,
-            Place::Shallows => self.drowned,
-        }
+    /// Carbon in the litter that lies on the surface of one place, mol per m² of
+    /// cell.
+    pub fn lies_on(&self, place: Place) -> f64 {
+        ON_TOP
+            * match place {
+                Place::Ground | Place::Shore => self.litter,
+                Place::Marsh => self.bog,
+                Place::Shallows => self.drowned,
+            }
     }
 
     /// Takes up to `amount` of the carbon in one place's litter, with its

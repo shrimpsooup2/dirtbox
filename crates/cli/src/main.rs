@@ -3,6 +3,7 @@
 mod climate_cmd;
 mod geology_cmd;
 mod life_cmd;
+mod nursery_cmd;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use dirtbox_grid::GeodesicGrid;
 use dirtbox_hw::{
     BenchConfig, BudgetInputs, HardwareInfo, detect, recommend, run_benchmark, speed_for_population,
 };
+use dirtbox_sim::nursery::NurseryOptions;
 
 const USAGE: &str = "\
 dirtbox — planet-scale life simulator (headless tools)
@@ -66,6 +68,16 @@ COMMANDS:
                    --seed <s>           world seed (default 1)
                    --carbon-cycle true  let volcanoes and weathering set the CO₂
                    --vigour <x>         mantle flow relative to normal
+    nursery      Let brains compete in small worlds to raise an animal's instincts
+                   --animals <kind>     whose body (default browser)
+                   --rounds <n>         rounds of trials and breeding (default 40)
+                   --brains <n>         brains in a round (default 64)
+                   --each <n>           animals with each brain in each world (default 5)
+                   --worlds <n>         worlds that each brain is tried in (default 4)
+                   --days <d>           length of a trial, days of their life (default 3)
+                   --seed <s>           seed (default 1)
+                   --start <file>       begin with this brain
+                   --out <file>         write the best brain here
     help         Show this message
 ";
 
@@ -128,6 +140,13 @@ fn main() -> ExitCode {
             ],
         )
         .and_then(geology),
+        "nursery" => Options::parse(
+            rest,
+            &[
+                "animals", "rounds", "brains", "each", "worlds", "days", "seed", "start", "out",
+            ],
+        )
+        .and_then(nursery),
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(())
@@ -141,6 +160,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn nursery(opts: Options) -> Result<(), String> {
+    let usual = NurseryOptions::default();
+    nursery_cmd::run(nursery_cmd::NurseryRun {
+        animals: opts.get("animals")?.unwrap_or("browser".into()),
+        rounds: opts.get("rounds")?.unwrap_or(40),
+        start: opts.get("start")?,
+        out: opts.get("out")?,
+        options: NurseryOptions {
+            seed: opts.get("seed")?.unwrap_or(usual.seed),
+            worlds: opts.get("worlds")?.unwrap_or(usual.worlds).max(1),
+            brains: opts.get("brains")?.unwrap_or(usual.brains).max(2),
+            animals: opts.get("each")?.unwrap_or(usual.animals).max(1),
+            days: opts.get("days")?.unwrap_or(usual.days),
+            ..usual
+        },
+    })
 }
 
 fn geology(opts: Options) -> Result<(), String> {
