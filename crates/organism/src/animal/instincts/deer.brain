@@ -1,19 +1,27 @@
-# Instincts of a browser, raised by `dirtbox nursery` in 20 rounds.
-brain trace 7864 pleasure 0.947 pain 1.000
-neuron thrust lag 37.8 bias -0.811
-neuron turn lag 12.1 bias 0.039
-neuron eat lag 61.3 bias 0.371
-neuron drink lag 33.3 bias 0.047
-neuron plunge lag 49.7 bias -0.229
-neuron n5 lag 21.7 bias 0.000
-gut -> thrust -1.330
-scent-b -> turn -1.346
-drink -> thrust 1.295
-smells-food-right -> eat -1.434 learns 0.427
-smells-food-right -> n5 1.623
-afloat -> plunge -1.523
-gut -> plunge -1.858
-thirst -> plunge -0.378
-n5 -> turn -1.021 learns -0.774
-rises-right -> eat -0.238
-sees-water-left -> n5 1.665 learns 0.098
+# Instincts of a browser, raised by `dirtbox nursery` in 15 rounds.
+brain trace 7349 pleasure 0.985 pain 1.000
+neuron thrust lag 68.1 bias -1.395
+neuron turn lag 8.8 bias -0.006
+neuron eat lag 76.0 bias 0.678
+neuron drink lag 394.1 bias 0.134
+neuron plunge lag 46.5 bias -0.096
+neuron n5 lag 27.6 bias 0.000
+neuron n6 lag 227.8 bias 0.000
+neuron n7 lag 9.7 bias 0.000
+gut -> thrust -2.869
+smells-food-right -> n6 0.648
+smells-food-right -> n7 1.101 learns 0.246
+afloat -> plunge -1.472
+gut -> plunge -1.269
+n5 -> turn -0.831 learns -0.994
+rises-right -> eat -0.666
+sees-water-left -> n5 1.982 learns 0.034
+juicy -> eat 0.553 learns -0.739
+scent-a -> thrust 0.126
+smells-water-left -> eat 0.227 learns -0.213
+n6 -> eat -0.693 learns 0.427
+n7 -> n5 2.667
+tough -> eat -4.079 learns -0.099
+smells-food-right -> thrust -1.694 learns -0.191
+sees-food-left -> thrust 0.408 learns 0.235
+thirst -> eat -0.726 learns -0.291

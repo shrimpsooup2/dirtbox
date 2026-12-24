@@ -112,6 +112,9 @@ pub struct Cohort {
     /// How much more ground each crown covers than among its equals: plants
     /// spread into the gaps around them.
     pub spread: f64,
+    /// Share of its leaves that are green in each month of the planet's year.
+    /// The others are withered: standing hay, or fallen beneath their tree.
+    pub green: [f32; 12],
 }
 
 /// What a cohort offers those who eat leaves.
@@ -120,8 +123,10 @@ pub struct Forage {
     /// Its place in the cell's list, and its lineage.
     pub cohort: usize,
     pub lineage: LineageId,
-    /// Leaves within reach, and all that it has, mol C per m² of cell.
+    /// Green leaves within reach, withered ones, which all lie low, and all
+    /// leaves that it has, mol C per m² of cell.
     pub leaves: f64,
+    pub withered: f64,
     pub all: f64,
 }
 
@@ -152,7 +157,13 @@ impl Cohort {
             age: 0.0,
             shielded: 0.0,
             spread: 1.0,
+            green: [1.0; 12],
         }
+    }
+
+    /// Its green leaves in some month of the planet's year, mol C m⁻².
+    pub fn green(&self, month: usize) -> f64 {
+        self.leaf * self.green[month % 12] as f64
     }
 
     /// Ground that their crowns cover between them, m² per m² of cell.
@@ -224,6 +235,8 @@ pub struct Vegetation {
     pub params: VegetationParams,
     seed: u64,
     cells: Vec<Vec<Cohort>>,
+    /// Month of the planet's year, 0–11.
+    month: usize,
     /// Litter and peat.
     dead: Vec<Dead>,
     registry: Lineages<PlantGenome>,
@@ -255,6 +268,7 @@ impl Vegetation {
             params,
             seed,
             cells: vec![Vec::new(); cell_count],
+            month: 0,
             dead: vec![Dead::default(); cell_count],
             registry: Lineages::default(),
             clim: vec![[Month::default(); 12]; cell_count],
@@ -379,8 +393,9 @@ impl Vegetation {
     }
 
     /// Leaf carbon an eater reaching `reach` m above the ground can get at in
-    /// a cell, mol C m⁻². Leaves are spread over a plant's height, so a short
-    /// eater reaches all of a herb but only the lowest part of a tree.
+    /// a cell, mol C m⁻², green or withered. Green leaves are spread over a
+    /// plant's height, so a short eater reaches all of a herb but only the
+    /// lowest part of a tree.
     pub fn reachable_leaves(&self, cell: CellId, reach: f64) -> f64 {
         Place::ALL
             .iter()
@@ -390,7 +405,9 @@ impl Vegetation {
 
     /// The same of the plants in one place of the cell only.
     pub fn leaves_at(&self, cell: CellId, place: Place, reach: f64) -> f64 {
-        self.forage(cell, place, reach).map(|f| f.leaves).sum()
+        self.forage(cell, place, reach)
+            .map(|f| f.leaves + f.withered)
+            .sum()
     }
 
     /// What each cohort in one place of a cell offers an eater that reaches
@@ -407,43 +424,56 @@ impl Vegetation {
             .map(move |(cohort, c)| Forage {
                 cohort,
                 lineage: c.lineage,
-                leaves: c.leaf * (reach / c.height.max(1e-6)).min(1.0),
+                leaves: c.green(self.month) * (reach / c.height.max(1e-6)).min(1.0),
+                withered: c.leaf - c.green(self.month),
                 all: c.leaf,
             })
     }
 
     /// Leaf area in one place of a cell, m² per m² of that place: all of it, and
-    /// what lies within `reach` m of the ground.
+    /// what is green and within `reach` m of the ground.
     pub fn leaf_area_at(&self, cell: CellId, place: Place, reach: f64) -> [f64; 2] {
         let share = self.sites[cell as usize].shares[place.index()];
         let (mut all, mut low) = (0.0, 0.0);
         let here = self.cells[cell as usize].iter();
         for c in here.filter(|c| c.place == place) {
             all += c.leaf;
-            low += c.leaf * (reach / c.height.max(1e-6)).min(1.0);
+            low += c.green(self.month) * (reach / c.height.max(1e-6)).min(1.0);
         }
         // Guard: a place too small to be on the map holds nothing.
         let per = if share > 1e-6 { SLA / share } else { 0.0 };
         [all * per, low * per]
     }
 
-    /// Eats up to `amount` mol C per m² of cell of one cohort's leaves within
-    /// `reach`. Returns what was taken: (mol C m⁻², mol N m⁻², kg of water
-    /// m⁻²). The plants keep their stems and roots and regrow leaves from their
-    /// stores.
+    /// Eats up to `amount` mol C per m² of cell of one cohort's green leaves
+    /// within `reach`, or of its `withered` ones. Returns what was taken: (mol C
+    /// m⁻², mol N m⁻², kg of the leaves' own water m⁻²). Withered leaves have
+    /// none, and hold the full nitrogen of leaves, of which their plant would
+    /// have drawn the share [`RESORPTION`] back. The plants keep their stems and
+    /// roots and regrow leaves from their stores.
     pub fn graze(
         &mut self,
         cell: CellId,
         cohort: usize,
         reach: f64,
+        withered: bool,
         amount: f64,
     ) -> (f64, f64, f64) {
         let c = &mut self.cells[cell as usize][cohort];
-        let offered = c.leaf * (reach / c.height.max(1e-6)).min(1.0);
+        let green = c.green(self.month);
+        let offered = if withered {
+            c.leaf - green
+        } else {
+            green * (reach / c.height.max(1e-6)).min(1.0)
+        };
         // Guard: never more than is there.
-        let taken = amount.clamp(0.0, offered);
+        let taken = amount.clamp(0.0, offered.max(0.0));
         c.leaf -= taken;
-        let juice = taken * SLA * water::held(self.registry.genome(c.lineage));
+        let juice = if withered {
+            0.0
+        } else {
+            taken * SLA * water::held(self.registry.genome(c.lineage))
+        };
         (taken, taken / LEAF_CN, juice)
     }
 
@@ -518,6 +548,9 @@ impl Vegetation {
                     c.shielded, c.spread,
                 ] {
                     write(v.to_bits());
+                }
+                for v in c.green {
+                    write(v.to_bits() as u64);
                 }
             }
         }
@@ -614,6 +647,7 @@ impl Vegetation {
         }
         let year = env.planet.year_seconds();
         let month = (((env.start + dt / 2.0) / year).rem_euclid(1.0) * 12.0) as usize % 12;
+        self.month = month;
         let blend = (dt / (year / 12.0)).min(1.0);
         let c = env.climate;
         let gravity = env.planet.body.gravity();
@@ -1101,6 +1135,13 @@ pub(crate) fn absorb(a: &mut Cohort, b: Cohort) {
         a.density + b.density
     };
     (a.height, a.spread) = (height, spread);
+    let leaves = a.leaf + b.leaf;
+    if leaves > 0.0 {
+        let part = (b.leaf / leaves) as f32;
+        for (mine, other) in a.green.iter_mut().zip(b.green) {
+            *mine += (other - *mine) * part;
+        }
+    }
     a.leaf += b.leaf;
     a.flesh += b.flesh;
     a.wood += b.wood;

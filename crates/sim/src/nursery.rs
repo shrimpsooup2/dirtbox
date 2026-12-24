@@ -6,13 +6,15 @@
 //!
 //! In every world two look-alike plants grow side by side, one of them
 //! poisonous, and which of the two scents gives it away differs from world to
-//! world. No inherited taste gets that right everywhere; learning can.
+//! world. No inherited taste gets that right everywhere; learning can. Half of
+//! the worlds are set in dry country, where leaves alone don't quench thirst.
 
 use dirtbox_climate::StepMode;
 use dirtbox_core::{Rng, SimTime};
 use dirtbox_grid::CellId;
 use dirtbox_organism::PlantGenome;
 use dirtbox_organism::animal::brain::BrainGene;
+use dirtbox_organism::animal::individual::FULL_STRENGTH;
 use dirtbox_organism::animal::{Animal, AnimalGenome, AnimalParams, Animals, Medium, Physiology};
 use dirtbox_planet::Preset;
 use rayon::prelude::*;
@@ -25,7 +27,7 @@ const KEPT: f64 = 0.25;
 /// Share of the young that have two parents.
 const MIXED: f64 = 0.4;
 /// Share of the young whose wiring changes, and not only its strengths.
-const REWIRED: f64 = 0.35;
+const REWIRED: f64 = 0.5;
 /// Synapses that the first brains start with.
 const FIRST_SYNAPSES: usize = 8;
 /// Times in a trial that the living are counted.
@@ -35,6 +37,8 @@ const COUNTS: usize = 24;
 const FAR: f64 = 3.0;
 /// Least that a brain's last round counts among all that it has done.
 const NEWS: f64 = 0.3;
+/// Rain in dry lands, kg m⁻² s⁻¹ (a mm a day).
+const DRY: f64 = 1.0 / 86_400.0;
 /// Rounds that a brain must have done well in before it counts as the best.
 const PROVEN: u32 = 3;
 
@@ -161,10 +165,11 @@ pub fn ground(seed: u64, plants: &[PlantGenome], years: f64) -> Result<World, St
     Ok(world)
 }
 
-/// Land that is neither frozen nor scorching and grows something: a different
-/// draw each round, from the driest to the greenest.
-fn homes(world: &World) -> Vec<CellId> {
+/// Land that is neither frozen nor scorching and grows something, or only the
+/// `dry` part of it, where it hardly rains at the moment.
+pub fn homes(world: &World, dry: bool) -> Vec<CellId> {
     let s = world.state();
+    let most = if dry { DRY } else { f64::MAX };
     s.grid
         .cells()
         .filter(|&c| {
@@ -172,18 +177,20 @@ fn homes(world: &World) -> Vec<CellId> {
             !s.terrain.is_ocean(c)
                 && (280.0..306.0).contains(&t)
                 && s.vegetation.reachable_leaves(c, 1.0) > 0.02
+                && s.climate.precipitation[c as usize] < most
         })
         .collect()
 }
 
 /// What a body is worth: the energy in it and in its young, and what its gut
-/// still holds, less if it is close to dying of thirst.
+/// still holds, less if thirst has begun to weaken it.
 fn worth(a: &Animal, g: &AnimalGenome) -> f64 {
     let phys = Physiology::new(g, a.lean, a.fat, Medium::Land, 1.0);
     let gut =
         |k: usize| a.gut[k] * phys.absorption[k] * dirtbox_organism::animal::body::ENERGY_PER_C[k];
     let digests: f64 = (0..a.gut.len()).map(gut).sum();
-    (a.energy() + digests) * (0.5 + 0.5 * a.water_left(g).clamp(0.0, 1.0)) + a.ledger.offspring
+    let strong = (a.water_left(g) / FULL_STRENGTH).clamp(0.0, 1.0);
+    (a.energy() + digests) * strong + a.ledger.offspring
 }
 
 /// How each of the `genomes` does in a trial of `days`, with `each` animals of
@@ -267,7 +274,8 @@ impl Nursery {
             .map(|k| {
                 let seed = options.seed.wrapping_mul(1000) + k as u64;
                 let world = ground(seed, &plants(k % 2 == 1), options.plant_years)?;
-                let cells = homes(&world);
+                // Half of them are lands where water has to be looked for.
+                let cells = homes(&world, k % 4 >= 2);
                 if cells.is_empty() {
                     return Err(format!("nothing grows in nursery world {seed}"));
                 }

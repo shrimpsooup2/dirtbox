@@ -76,7 +76,7 @@ pub const P_PER_N: f64 = 1.0 / 15.0;
 /// Sugar burned per mol of nitrogen fixed by root partners.
 const FIXATION_COST: f64 = 6.0;
 /// Nitrogen pulled back from leaves before they fall.
-const RESORPTION: f64 = 0.5;
+pub(crate) const RESORPTION: f64 = 0.5;
 /// Litter decay per year at 20 °C in moist soil.
 pub(crate) const LITTER_DECAY: f64 = 0.6;
 const LITTER_DECAY_WATER: f64 = 3.0;
@@ -771,6 +771,10 @@ fn grow_cohorts(
             water.leaks[m] =
                 leaks * mo.thirst.max(0.0) * MONTH_SECONDS * area * on * habit.above.min(1.0);
         }
+    }
+
+    for (c, on) in cohorts.iter_mut().zip(&leaf_on) {
+        c.green = on.map(|x| x as f32);
     }
 
     // --- Light, month by month --------------------------------------------

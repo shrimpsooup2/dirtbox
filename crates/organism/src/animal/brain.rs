@@ -64,7 +64,27 @@ pub const SENSES: usize = 27;
 pub const TASTES: usize = 5;
 const FIRST_TASTE: usize = Sense::Juicy as usize;
 
+/// The senses of each organ, whose nerves grow in bundles: eyes, nose, balance,
+/// innards, skin, lips, tongue, and the smell of what is in the mouth.
+const ORGANS: [std::ops::Range<usize>; 8] =
+    [0..5, 5..9, 9..11, 11..17, 17..20, 20..22, 22..25, 25..27];
+
 impl Sense {
+    /// The same sense on the other side of the body.
+    fn mirrored(from: u16) -> Option<u16> {
+        const LEFT: [Sense; 4] = [
+            Sense::SeesFoodLeft,
+            Sense::SeesWaterLeft,
+            Sense::SmellsFoodLeft,
+            Sense::SmellsWaterLeft,
+        ];
+        let left = LEFT.map(|s| s as u16);
+        if left.contains(&from) {
+            return Some(from + 1);
+        }
+        left.contains(&from.wrapping_sub(1)).then(|| from - 1)
+    }
+
     pub const ALL: [Sense; SENSES] = [
         Sense::Light,
         Sense::SeesFoodLeft,
@@ -363,7 +383,8 @@ impl BrainGene {
         self.neurons.is_empty()
     }
 
-    /// A brain with nothing but its motor neurons and a few random synapses.
+    /// A brain with nothing but its motor neurons and a few random synapses, at
+    /// least so many.
     pub fn random(rng: &mut Rng, synapses: usize) -> Self {
         let mut g = BrainGene {
             neurons: (0..ACTS)
@@ -377,8 +398,12 @@ impl BrainGene {
             pleasure: 1.0,
             pain: 1.0,
         };
-        for _ in 0..synapses {
-            g.grow_synapse(rng);
+        while g.synapses.len() < synapses {
+            if rng.chance(0.5) {
+                g.grow_nerve(rng);
+            } else {
+                g.grow_synapse(rng);
+            }
         }
         g
     }
@@ -414,7 +439,8 @@ impl BrainGene {
         }
         if structural {
             match rng.below(6) {
-                0..=2 => self.grow_synapse(rng),
+                0 => self.grow_synapse(rng),
+                1 | 2 => self.grow_nerve(rng),
                 3 => self.grow_neuron(rng),
                 4 if !self.synapses.is_empty() => {
                     let k = rng.below(self.synapses.len() as u64) as usize;
@@ -433,8 +459,24 @@ impl BrainGene {
             let synapses = self.synapses.len() as u64;
             match rng.below(10) {
                 0..=5 if synapses > 0 => {
-                    let s = &mut self.synapses[rng.below(synapses) as usize];
-                    s.weight += n(rng, 0.4 + 0.3 * s.weight.abs() as f64);
+                    let k = rng.below(synapses) as usize;
+                    let old = self.synapses[k];
+                    let weight = old.weight + n(rng, 0.4 + 0.3 * old.weight.abs() as f64);
+                    self.synapses[k].weight = weight;
+                    // The two sides of a body develop alike.
+                    let twin = Sense::mirrored(old.from).and_then(|from| {
+                        let mut all = self.synapses.iter_mut();
+                        all.find(|s| {
+                            (s.from, s.to) == (from, old.to) && s.weight.abs() == old.weight.abs()
+                        })
+                    });
+                    if let Some(twin) = twin {
+                        twin.weight = if twin.weight == old.weight {
+                            weight
+                        } else {
+                            -weight
+                        };
+                    }
                 }
                 6 if synapses > 0 => {
                     let s = &mut self.synapses[rng.below(synapses) as usize];
@@ -463,25 +505,56 @@ impl BrainGene {
     }
 
     fn grow_synapse(&mut self, rng: &mut Rng) {
-        if self.synapses.len() >= MOST_SYNAPSES {
-            return;
-        }
         let from = rng.below((SENSES + self.neurons.len()) as u64) as u16;
         let to = rng.below(self.neurons.len() as u64) as u16;
         let weight = rng.normal() as f32;
-        // Synapses are plastic by nature; about half of them learn something of
-        // use to the network, or of harm.
-        let learning = if rng.chance(PLASTIC) {
-            0.5 * rng.normal() as f32
-        } else {
-            0.0
+        let learning = plasticity(rng);
+        self.join(from, to, weight, learning);
+    }
+
+    /// A bundle of nerves from everything that one organ senses to one neuron.
+    /// They are of one kind, so they all learn, or don't, by the same rule. The
+    /// two sides of the body are mirror images: what makes it turn left on one
+    /// side makes it turn right on the other.
+    fn grow_nerve(&mut self, rng: &mut Rng) {
+        let organ = ORGANS[rng.below(ORGANS.len() as u64) as usize].clone();
+        let to = rng.below(self.neurons.len() as u64) as u16;
+        let learning = plasticity(rng);
+        let opposed = match to as usize {
+            t if t == Act::Turn.index() => true,
+            t if t < ACTS => false,
+            _ => rng.chance(0.5),
         };
+        let mut weight = 0.0;
+        for from in organ.map(|s| s as u16) {
+            weight = match Sense::mirrored(from) {
+                Some(left) if left < from => {
+                    if opposed {
+                        -weight
+                    } else {
+                        weight
+                    }
+                }
+                _ => 0.5 * rng.normal() as f32,
+            };
+            self.join(from, to, weight, learning);
+        }
+    }
+
+    /// Adds a synapse, or strengthens the one that is there.
+    fn join(&mut self, from: u16, to: u16, weight: f32, learning: f32) {
+        if self.synapses.len() >= MOST_SYNAPSES {
+            return;
+        }
         match self
             .synapses
             .iter_mut()
             .find(|s| (s.from, s.to) == (from, to))
         {
-            Some(s) => s.weight += weight,
+            Some(s) => {
+                s.weight += weight;
+                s.learning += learning;
+            }
             None => self.synapses.push(Synapse {
                 from,
                 to,
@@ -641,6 +714,16 @@ impl BrainGene {
             return Err("a synapse leads to a neuron that isn't there".into());
         }
         Ok(g)
+    }
+}
+
+/// How a new synapse learns, if it does. Synapses are plastic by nature; about
+/// half of them learn something of use to the network, or of harm.
+fn plasticity(rng: &mut Rng) -> f32 {
+    if rng.chance(PLASTIC) {
+        rng.normal() as f32
+    } else {
+        0.0
     }
 }
 

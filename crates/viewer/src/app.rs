@@ -740,12 +740,7 @@ impl DirtboxApp {
                             100.0 * r.biomass / v.biomass.max(1e-30)
                         ))
                         .small(),
-                    )
-                    .on_hover_text(plant_details(
-                        g,
-                        r.parent,
-                        r.born / cal.year_length,
-                    ));
+                    );
                     ui.label(
                         RichText::new(format!(
                             "{}, up to {} m",
@@ -755,7 +750,13 @@ impl DirtboxApp {
                         .weak()
                         .small(),
                     );
-                });
+                })
+                .response
+                .on_hover_text(plant_details(
+                    g,
+                    r.parent,
+                    r.born / cal.year_length,
+                ));
             }
         } else {
             ui.label(
@@ -888,8 +889,7 @@ impl DirtboxApp {
             for (_, r) in top.iter().take(5) {
                 let g = &r.genome;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("#{} ×{}", r.serial, r.cells)).small())
-                        .on_hover_text(animal_details(g, r.parent, r.born / cal.year_length));
+                    ui.label(RichText::new(format!("#{} ×{}", r.serial, r.cells)).small());
                     ui.label(
                         RichText::new(format!(
                             "{}, {}",
@@ -899,7 +899,13 @@ impl DirtboxApp {
                         .weak()
                         .small(),
                     );
-                });
+                })
+                .response
+                .on_hover_text(animal_details(
+                    g,
+                    r.parent,
+                    r.born / cal.year_length,
+                ));
             }
         } else {
             ui.label(
@@ -2381,14 +2387,15 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                             overlay::significant((k.leaf * SLA / share) as f32)
                         ))
                         .small(),
-                    )
-                    .on_hover_text(plant_details(
-                        &r.genome,
-                        r.parent,
-                        r.born / cal.year_length,
-                    ));
+                    );
                     ui.label(RichText::new(r.genome.form().label()).weak().small());
-                });
+                })
+                .response
+                .on_hover_text(plant_details(
+                    &r.genome,
+                    r.parent,
+                    r.born / cal.year_length,
+                ));
             }
         }
     }
@@ -2417,12 +2424,7 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                         a.age / 86_400.0
                     ))
                     .small(),
-                )
-                .on_hover_text(animal_details(
-                    &r.genome,
-                    r.parent,
-                    r.born / cal.year_length,
-                ));
+                );
                 ui.label(
                     RichText::new(format!(
                         "fat {:.0}% · water {:.0}% · {:.1} °C{}",
@@ -2434,7 +2436,13 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                     .weak()
                     .small(),
                 );
-            });
+            })
+            .response
+            .on_hover_text(animal_details(
+                &r.genome,
+                r.parent,
+                r.born / cal.year_length,
+            ));
         }
     }
     let life = &state.life;
@@ -2703,8 +2711,8 @@ fn mind_text(g: &AnimalGenome) -> String {
         .strongest(6)
         .iter()
         .map(|(from, to, weight)| {
-            let sign = if *weight < 0.0 { "−" } else { "+" };
-            format!("{from} → {to} {sign}{:.1}", weight.abs())
+            let does = if *weight < 0.0 { "curbs" } else { "drives" };
+            format!("{from} {does} {to} {:.1}", weight.abs())
         })
         .collect();
     format!(

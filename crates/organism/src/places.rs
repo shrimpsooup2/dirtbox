@@ -235,6 +235,7 @@ mod tests {
             age: 0.0,
             shielded: 0.0,
             spread: 1.0,
+            green: [1.0; 12],
         }
     }
 

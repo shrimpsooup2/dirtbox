@@ -96,7 +96,7 @@ const KIDNEYS_TAKE: f64 = 3600.0;
 /// Share of its water that a body keeps back from growth.
 const KEPT_FROM_GROWTH: f64 = 0.8;
 /// Share of the water it can lose that must still be there for full strength.
-const FULL_STRENGTH: f64 = 0.5;
+pub const FULL_STRENGTH: f64 = 0.5;
 
 /// A clutch of offspring being built, carried by its parent until they are
 /// ready. Amounts are totals for the clutch.

@@ -15,7 +15,7 @@ use crate::animal::genome::AnimalGenome;
 use crate::animal::individual::{Animal, DRY_PER_C};
 use crate::animal::surface::{Stand, clump, mosaic};
 use crate::animal::water::{Around, MELTS, SNOW_HEAT, WATER_HEAT};
-use crate::growth::{LEAF_CN, P_PER_N, SLA};
+use crate::growth::{LEAF_CN, P_PER_N, RESORPTION, SLA};
 use crate::places::Place;
 use crate::water::held;
 
@@ -55,12 +55,16 @@ const JUICY: f64 = 4.0;
 const TOUGH: f64 = 0.1;
 const RICH: f64 = 0.1;
 
+/// Nitrogen in withered leaves, mol per mol of carbon.
+const WITHERED_N: f64 = (1.0 - RESORPTION) / LEAF_CN;
+
 /// One kind of food where an animal stands.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Food {
     pub kind: FoodKind,
-    /// The plants whose leaves they are (see [`crate::vegetation::Forage`]).
-    cohort: usize,
+    /// The plants whose leaves they are, green or withered (see
+    /// [`crate::vegetation::Forage`]).
+    cohort: Option<usize>,
     /// How much there is at this spot, and in the whole cell, mol C m⁻².
     pub at_hand: f64,
     in_all: f64,
@@ -196,6 +200,7 @@ impl Stepper<'_> {
                 let [all, _] = vegetation.leaf_area_at(cell, place, phys.reach);
                 clump(all, || self.thickets.rank(cell, p))
             };
+            let litter_holds = self.litter_holds(here, place);
             // Each kind has stands of its own, in an order that lasts.
             let mut plants: Vec<_> = vegetation.forage(cell, place, phys.reach).collect();
             plants.sort_by_key(|f| (f.lineage, f.cohort));
@@ -211,11 +216,23 @@ impl Stepper<'_> {
                 let juice = held(g) * SLA / DRY_PER_C;
                 let food = Food {
                     kind: FoodKind::Leaves,
-                    cohort: f.cohort,
+                    cohort: Some(f.cohort),
                     at_hand: f.leaves * thick * stands,
                     in_all: f.leaves,
                     taste: taste(FoodKind::Leaves, 1.0 / LEAF_CN, juice, g.scent),
                     poison: g.toxin as f64,
+                };
+                add(food, share);
+                // As leaves wither they become litter: they dry out, their plant
+                // draws what is worth keeping back, and poisons and scents break
+                // down.
+                let food = Food {
+                    kind: FoodKind::Litter,
+                    at_hand: f.withered * thick * stands,
+                    in_all: f.withered,
+                    taste: taste(FoodKind::Litter, WITHERED_N, litter_holds, [0.0; 2]),
+                    poison: 0.0,
+                    ..food
                 };
                 add(food, share);
             }
@@ -229,13 +246,12 @@ impl Stepper<'_> {
                     Place::Shallows => shares[place.index()],
                 };
                 let litter = dead.lies_on(place);
-                let juice = self.litter_holds(here, place);
                 let food = Food {
                     kind: FoodKind::Litter,
-                    cohort: 0,
+                    cohort: None,
                     at_hand: litter * thick,
                     in_all: litter,
-                    taste: taste(FoodKind::Litter, 0.01, juice, [0.0; 2]),
+                    taste: taste(FoodKind::Litter, 0.01, litter_holds, [0.0; 2]),
                     poison: 0.0,
                 };
                 add(food, lies);
@@ -253,7 +269,7 @@ impl Stepper<'_> {
             };
             let food = Food {
                 kind: FoodKind::Microbes,
-                cohort: 0,
+                cohort: None,
                 at_hand: (all - left).max(0.0),
                 in_all: all,
                 taste: taste(FoodKind::Microbes, N_PER_C, MICROBE_WATER, [0.0; 2]),
@@ -396,16 +412,30 @@ impl Stepper<'_> {
         let habitat = here.habitat();
         let place = here.place(world.vegetation).unwrap_or(Place::Ground);
         // Its juice, kg m⁻², is as salty as what it grew in.
-        let (c, mut n, juice) = match food.kind {
-            FoodKind::Leaves => world
+        let (c, mut n, juice) = match (food.kind, food.cohort) {
+            (FoodKind::Leaves, Some(cohort)) => world
                 .vegetation
-                .graze(cell, food.cohort, phys.reach, removal),
-            FoodKind::Litter => {
+                .graze(cell, cohort, phys.reach, false, removal),
+            (FoodKind::Leaves | FoodKind::Litter, cohort) => {
                 let holds = self.litter_holds(here, place);
-                let (c, n) = world.vegetation.take_litter(cell, place, removal);
+                let (c, n) = match cohort {
+                    Some(cohort) => {
+                        let (c, n, _) = world
+                            .vegetation
+                            .graze(cell, cohort, phys.reach, true, removal);
+                        // What the plant drew back goes to the soil, as when it
+                        // sheds them.
+                        let kept = n * RESORPTION;
+                        let pool = world.life.pools_at(cell, habitat);
+                        pool[NIT] += kept;
+                        pool[PHOS] += kept * P_PER_N;
+                        (c, n - kept)
+                    }
+                    None => world.vegetation.take_litter(cell, place, removal),
+                };
                 (c, n, c * DRY_PER_C * holds)
             }
-            FoodKind::Microbes => {
+            (FoodKind::Microbes, _) => {
                 let afloat = here.stand.is_water();
                 let (c, n) = take_microbes(world.life, cell, habitat, afloat, removal);
                 (c, n, c * DRY_PER_C * MICROBE_WATER)
