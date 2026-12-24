@@ -104,6 +104,12 @@ impl Default for OrbitCamera {
 }
 
 impl OrbitCamera {
+    /// Turns to put a place (radians) in the middle.
+    pub fn look_at(&mut self, lon: f32, lat: f32) {
+        self.lon = lon;
+        self.lat = lat.clamp(-MAX_LATITUDE, MAX_LATITUDE);
+    }
+
     pub fn altitude(&self) -> f32 {
         self.altitude
     }

@@ -55,8 +55,15 @@ pub use surface::Weather;
 /// Random-stream domain of the geology.
 pub(crate) const GEOLOGY_DOMAIN: u64 = 0x6E01;
 
-/// Volcanic CO₂ of a planet as active as Earth, mol per year.
+/// Volcanic CO₂ of a planet as active as Earth, mol per year: what simulated
+/// Earths breathe out on average. Estimates for the real one run from 3 to
+/// 8 × 10¹².
 pub const EARTH_OUTGASSING: f64 = 6.0e12;
+
+/// Magma that feeds hydrothermal vents of strength 1, m of rock per year. A
+/// planet with Earth's ridges (~20 km³ a year in all) then has a mean vent
+/// strength of 0.015, the amount early life is balanced for.
+const VENT_MAGMA: f64 = 2.6e-3;
 
 /// A column of crust and the lithosphere under it, riding on a plate.
 #[derive(Clone, Debug)]
@@ -562,15 +569,12 @@ impl Geology {
         terrain: &mut Terrain,
     ) {
         terrain.reshape(grid, &self.heights(), self.sea - self.datum);
-        let spacing = grid_spacing(grid) * self.physics.radius;
-        let crust = self.physics.ridge_crust(self.mantle.temperature);
-        // Magma of a ridge opening at 5 cm a year through one cell.
-        let ridge_cell = 0.05 / spacing * crust;
         for c in grid.cells() {
             let i = c as usize;
             let a = self.map.parcel[i];
             terrain.vents[i] = if terrain.is_ocean(c) {
-                self.vent_strength(i, ridge_cell)
+                // Hot springs carry off the heat of the magma beneath them.
+                self.map.volcanism[i] / VENT_MAGMA
             } else {
                 0.0
             };
@@ -580,20 +584,6 @@ impl Geology {
             terrain.erosion[i] = self.erosion[i];
         }
         self.summarise(grid, planet, terrain);
-    }
-
-    /// Hot springs on the sea floor, relative to a ridge opening at 5 cm a
-    /// year: strongest at ridges, weaker over arcs and hotspots.
-    fn vent_strength(&self, i: usize, ridge_cell: f64) -> f64 {
-        let ridge = if self.map.boundary[i] == Boundary::Divergent {
-            // Half of the spreading happens in each of the two cells that
-            // meet at the ridge.
-            self.map.boundary_speed[i] / 0.05
-        } else {
-            0.0
-        };
-        let volcanoes = 0.3 * self.map.volcanism[i] / ridge_cell;
-        (ridge + volcanoes).min(1.5)
     }
 
     fn summarise(&mut self, grid: &GeodesicGrid, planet: &PlanetParams, terrain: &Terrain) {

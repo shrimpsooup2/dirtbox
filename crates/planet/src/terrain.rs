@@ -19,7 +19,8 @@ pub struct Terrain {
     pub elevation: Vec<f64>,
     sea_level: f64,
     ocean: Vec<bool>,
-    /// Hydrothermal vent strength per cell, 0–1 (non-zero only in the ocean).
+    /// Hydrothermal vent strength per cell, relative to a field that covers
+    /// half the cell with warm water (non-zero only in the ocean).
     /// Vents supply chemical energy for early life (Phase 2).
     pub vents: Vec<f64>,
     /// How easily each cell's surface rock weathers and gives up its

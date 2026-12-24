@@ -16,7 +16,7 @@ use crate::{Geology, GeologyMap, Mantle, NONE, Parcel, Physics, Plate, Tally, Vi
 
 /// Pull of the player's nudge per metre of plate width, N m⁻¹: that of a
 /// strong slab.
-const NUDGE_FORCE: f64 = 1.0e13;
+pub(crate) const NUDGE_FORCE: f64 = 1.0e13;
 /// Crust the terraforming brush always leaves in place, m.
 const LEAST_CRUST: f64 = 3_000.0;
 /// Smallest piece the player can tear off, as a share of the surface.

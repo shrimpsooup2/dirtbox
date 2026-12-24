@@ -116,7 +116,7 @@ pub struct CellEnv {
     /// Share of that light (relative to the top of the atmosphere) in each
     /// band of [`dirtbox_planet::stars`].
     pub bands: [f64; BANDS],
-    /// Hydrothermal vent strength, 0–1.
+    /// Hydrothermal vent strength; at 1, warm water covers half the cell.
     pub vent: f64,
     /// Oxygen relative to water saturated with today's air (land: air).
     pub oxygen: f64,
@@ -164,7 +164,8 @@ pub fn thermal_fitness(g: &Genome, env: &CellEnv) -> f64 {
     let tol = g.temp_tolerance as f64;
     // Generalists pay for their breadth.
     let peak = (TOLERANCE_REF / tol).sqrt().min(1.2);
-    let hot = 0.5 * env.vent;
+    // At most the whole cell.
+    let hot = (0.5 * env.vent).min(1.0);
     let t = env.temperature;
     let ambient = gaussian(t, opt, tol);
     let gradient = if hot > 0.0 {

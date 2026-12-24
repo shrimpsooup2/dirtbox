@@ -8,9 +8,11 @@ use dirtbox_core::SimTime;
 use dirtbox_organism::animal::{AnimalGenome, FoodKind};
 use dirtbox_organism::{GrowthForm, PlantGenome};
 use dirtbox_planet::Preset;
-use dirtbox_sim::{EvolutionSettings, World, WorldConfig};
+use dirtbox_sim::{EvolutionSettings, Landscape, World, WorldConfig};
 
 pub struct LifeRun {
+    /// Random terrain instead of a tectonic history (quicker to make).
+    pub noise_terrain: bool,
     pub preset: Preset,
     pub years: f64,
     pub subdivision: u32,
@@ -62,7 +64,7 @@ pub fn milestone_by_name(name: &str) -> Result<Milestone, String> {
 }
 
 pub fn run(cfg: LifeRun) -> Result<(), String> {
-    let config = WorldConfig {
+    let mut config = WorldConfig {
         seed: cfg.seed,
         grid_subdivision: cfg.subdivision,
         evolution: EvolutionSettings {
@@ -72,6 +74,9 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
         },
         ..WorldConfig::from_preset(cfg.preset)
     };
+    if cfg.noise_terrain {
+        config.landscape = Landscape::Noise;
+    }
     let animals = cfg.animals.as_deref().map(animal_by_name).transpose()?;
     let started = Instant::now();
     let mut world = World::with_spin_up(config, 3.0, &mut |_| {})?;

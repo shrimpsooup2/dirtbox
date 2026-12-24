@@ -5,10 +5,10 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.7**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.8**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
-> (multicellularity and producers) and 4 (motile bodies and metabolism) are
-> done. Phase G (geology and plate tectonics) is next.
+> (multicellularity and producers), 4 (motile bodies and metabolism) and G
+> (geology and plate tectonics) are done. Phase W (water) is next.
 
 ---
 
@@ -191,8 +191,8 @@ spawned stochastically where heat and moisture allow.
   life copes with water is §4.10.
 
 ### 4.5 Geology and soil
-- Today: a noise heightmap with vents, plus the player's terraforming. The full
-  plan for moving plates, rock, erosion and soil is §4.9.
+- Moving plates, rock, volcanoes, erosion and sediment are §4.9, together with
+  the player's terraforming. A quick random landscape is still available.
 - Soil per cell: depth, texture, mineral N/P, organic matter, hardness (how
   costly it is to dig).
 - The carbon–silicate cycle (outgassing against weathering) acts as a long-term
@@ -212,7 +212,13 @@ cannot burn.
 - **Energy balance:** one temperature per cell (surface plus boundary layer).
   - Gray greenhouse: OLR = σT⁴/(1 + ¾τ). τ comes from CO₂, CH₄, water vapour
     (∝ W^0.35) and clouds, all pressure-broadened.
-  - An implicit column solve, so steps of an hour or a day are both stable.
+  - A steamy sky sheds at most ~282 W/m² (the Simpson–Nakajima limit), because
+    vapour closes the infrared window and space sees only the top of the steam.
+  - An implicit column solve in which temperature and evaporation are found
+    together, so steps of an hour or a day are both stable. *(Corrected in G:
+    evaporation used to lag a step, which could trap a warm Earth in a false
+    120 °C state.)*
+  - Condensation heat stays aloft for ~5 days before it warms the ground.
 - **Transport:**
   - Eddy diffusion of heat and vapour, solved implicitly with preconditioned
     conjugate gradients.
@@ -230,8 +236,10 @@ cannot burn.
 - **Calibration (Earth preset, bare land):**
   - About 287 K mean, 11% ice, 64% cloud, 0.31 albedo, 2.4 mm/day of rain.
   - Doubled CO₂ gives +3.9 K.
-  - A runaway greenhouse begins near 1.05–1.1× today's sunlight. That matches
-    the classic estimate for the inner edge of the Sun's habitable zone.
+  - An Earth started 25 °C too warm cools back within a decade.
+  - 1.1× today's sunlight gives ~27 °C and 1.15× ~34 °C (bare noise terrain).
+    A runaway greenhouse begins near 1.2×; 3D models put it at 1.10–1.21×.
+    Past that point a few land cells overheat long before the rest.
 - **Speed (4 cores):**
   - 10k-cell grid: ~9 ms per hourly step, ~19 ms per daily-mean step.
   - New worlds settle on a coarse grid first, then map onto the full grid.
@@ -242,7 +250,7 @@ cannot burn.
     cold, without inventing heat).
   - Rivers re-route, and climate zones re-diagnose at once.
 
-### 4.9 Geology and plate tectonics (plan)
+### 4.9 Geology and plate tectonics
 
 The planet's surface should have a history: continents that drift, collide
 and split; mountains that rise where plates meet and wear down over time;
@@ -329,6 +337,80 @@ trigger a supervolcano or flood basalt.
 hotspot leaves an age-ordered island chain; continents can assemble and rift;
 uplift of a range raises weathering and draws down CO₂; small or dry worlds
 fall into a stagnant lid; carbon and water stay conserved.
+
+### 4.9.1 As built in Phase G
+
+`crates/geology` holds the rock; `crates/sim/src/world/tectonics.rs` couples it
+to the climate, the air and life.
+
+- **Rock rides on its plate.** The crust is a set of parcels, one per cell of a
+  plate's own rotating frame. A parcel keeps its rock column (granite, basalt,
+  sediment, limestone, in kg/m²), its lithosphere thickness and its birthday.
+  Plates turn as rigid caps, so moving never blurs the rock. World cells look
+  up the parcel above them.
+- **Height is isostasy:** the rock's buoyancy, less the weight of cold
+  lithosphere, sea water and ice, plus trenches and the pull of deep slabs.
+- **Plates move by a balance of torques:** slab pull, ridge push, suction
+  toward trenches, basal drag, friction on faults, and the flow that sunken
+  slabs drive in the lower mantle.
+  - Nothing sets a speed. Modern Earths average 2–5 cm a year with 15–50
+    plates.
+  - Unbroken lithosphere is much stronger than a fault, and faults heal in
+    ~150 Myr. A plate splits where its pulls exceed its strength, and old
+    ocean floor beside a weak fault can buckle and start to sink.
+  - Slabs hang in the upper mantle, then sink through the lower mantle for
+    ~180 Myr and drag the plates above. Without that memory plates stall.
+- **Regimes emerge.** Dry rock keeps its strength, small or old worlds have
+  thick lids and little pull, and both lock into one plate.
+- **Mantle heat** comes from size, age and radioactivity. It sets viscosity,
+  ridge crust thickness and plume strength. Plates carry most of it out.
+- **Volcanoes:** ridges, arcs over slabs ~100 km deep, plumes (tails make
+  chains, heads make flood basalts). Hydrothermal vents follow the magma each
+  cell receives, so their total does not depend on the grid.
+- **Collisions** thicken and stack crust. Hot, thick lower crust flows
+  sideways, which holds mountains near 4–6 km. Its dense roots drop off.
+- **Erosion** by rivers (E = K·A^m·S^n with the simulated runoff), sediment
+  laid down in basins, on shelves and in the sea.
+- **Sea level** follows the volume of the basins, the water and the ice.
+- **Carbon–silicate thermostat.** Weathering is per cell, from runoff,
+  temperature, rock type and erosion. Volcanic CO₂ is counted per cell.
+  Raising a mountain range speeds weathering and lowers CO₂. Fresh rock also
+  sets the phosphorus supply of plants and coastal water.
+- **New worlds** grow from scattered old continents through a history that
+  lasts as long as the planet needs to forget its start (430 Myr for Earth,
+  200 for the hot early Earth). Most of it runs on a coarser grid, and rivers
+  carve the detail at the end. An Earth takes 15–20 s on 4 cores, an Early
+  Earth about a minute.
+- **Time.** Plates move on the geologic clock, with a separate 1–10,000×
+  speed. **Time jumps** move the geology millions of years at once; the
+  climate settles after every 10 Myr.
+- **Tools:** nudge or split a plate, place a hotspot, flood basalt,
+  supervolcano, brushes and sea level (the crust takes on the player's edits),
+  and starting plates under a random landscape.
+
+Typical modern Earth (6 seeds, 10k cells): erosion 44–57 m/Myr (Earth ~50),
+highest cell 4–6 km, volcanism 0.4–1.6 and weathering 0.4–1.3 of today's,
+both averaging 1.
+
+**Exit checks**, all tested (`crates/geology/tests/phase_g_exit.rs`,
+`crates/sim/tests/phase_g_world.rs`): ocean floor ages away from ridges and
+deepens by ~200 m per √Myr (Earth ~350 near ridges, less when old); mountains
+stand at convergent margins and wear down when plates stop; hotspots leave
+chains in order of age; continents gather and rift; a new range draws down
+CO₂; small and dry worlds lock; rock, carbon and water are conserved; runs
+replay exactly.
+
+**Known limits**
+- Grids below ~5,000 cells resolve plate edges poorly, so their plates are
+  sluggish and sometimes lock.
+- Two continents that collide weld by whole cells, so crust can jump by one.
+- Left out: evaporite rock (needs salt, W), hillslope creep and glacial
+  erosion (W), soil depth and texture (W), quake and tsunami damage (Phase 8).
+- Living things stay on their world cell while the continent under them
+  drifts. At real speeds that takes a very long time to matter; Phase 6 needs
+  life to ride along.
+- Land gets too much rain (runoff 600–850 mm a year against Earth's ~250).
+  W's soils, groundwater and mixed surfaces should address the cause.
 
 ### 4.10 Water: where it is, what shapes it, how life lives with it (plan)
 
@@ -1414,7 +1496,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **2. Chemistry & microbial era** ✓ | Element pools, abiotic organics, strain fields, metabolic modules, endosymbiosis, run-until-milestone | Base bacteria spread; at least one new metabolism evolves; O₂ rises if oxygenic photosynthesis appears (all tested, plus methanogens making CH₄, exact carbon conservation and replay) |
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
-| **G. Geology & plate tectonics** (after 4) | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift cools the climate; stagnant lid on small worlds |
+| **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
 | **W. Water** (after G, before 5) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
@@ -1472,3 +1554,7 @@ negative pools), headless scenario tests, and benchmarks.
 | 15 | Star systems and spectra | One primary plus an optional close or distant companion, stability by Holman & Wiegert. Light is a banded spectrum, and life's pigments are genes that evolve to it (§3.1) |
 | 16 | Animals as super-individuals | Each animal on the scaled living surface stands for 1/s² real ones in its effect on food: it removes intake × (food-clock rate / s²) per cell area, and the extra intake goes back to the world (CO₂, soil N and P, litter) so matter stays exact. Its own body, energy and life history are those of one real animal (§7.8) |
 | 17 | Animal time | Animals run in real sim time and never on the plant or geologic clocks, so their energy budgets stay honest. Generations of large animals take long in wall-clock time, as decision 7 accepted |
+| 18 | Tectonic history as the default landscape | New worlds grow by plate tectonics; random noise stays as a quick option. Tests calibrated on noise terrain keep using it |
+| 19 | Moving crust | Rock lives on parcels fixed to each plate's own frame, so drift never blurs or loses it, instead of advecting fields across the grid |
+| 20 | Plates keep moving because slabs last | Correct heat accounting stalled the plates. The missing mechanism was the flow driven by slabs sinking through the lower mantle, so that was added rather than a minimum speed |
+| 21 | Evaporation solved with temperature | Evaporation used the temperature at the start of each step, so hot wet land overshot and could hold a planet in a false 120 °C state. The two are now solved together. Condensation heat got its own store aloft for the same reason |

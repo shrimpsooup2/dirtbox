@@ -30,6 +30,10 @@ phase must deliver.
 - `cargo run --release --bin dirtbox -- life --preset earth --plants mix --years 15`
   is a quick headless look at vegetation; add `--animals grazer` to release
   snails after three planet years, or use `--preset early` for the microbial era.
+- `cargo run --release --bin dirtbox -- geology --preset earth --myr 100 --step 20`
+  grows a tectonic world and prints its plates, volcanoes and weathering. Worlds
+  grow by plate tectonics by default; add `--noise-terrain true` to `life` for a
+  quick random landscape.
 - The viewer is `cargo run --release -p dirtbox-viewer` (OpenGL 3.3).
 
 ## Conventions

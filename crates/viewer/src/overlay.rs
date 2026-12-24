@@ -13,6 +13,8 @@
 use dirtbox_chemistry::{Genome, Module, pool};
 use dirtbox_climate::ClimateZone;
 use dirtbox_core::Vec3;
+use dirtbox_geology::Boundary;
+use dirtbox_geology::rock::{BASALT, CARBONATE, Column, GRANITE, SEDIMENT};
 use dirtbox_grid::GeodesicGrid;
 use dirtbox_organism::GrowthForm;
 use dirtbox_sim::WorldState;
@@ -142,6 +144,61 @@ pub enum Overlay {
     GrowthForms,
     LeafColour,
     Animals,
+    Plates,
+    CrustAge,
+    Rock,
+    CrustThickness,
+    HeatFlow,
+    Volcanoes,
+    Erosion,
+}
+
+/// Rocks lying at the surface, for the rock map: names and colours, in the
+/// order of `dirtbox_geology::rock::Rock`.
+pub const ROCKS: [(&str, u32); 4] = [
+    ("Granite", 0xd55181),
+    ("Basalt", 0x3987e5),
+    ("Sediment", 0xc98500),
+    ("Limestone", 0x199e70),
+];
+
+/// What plates do at their edges: names and colours.
+const EDGES: [(&str, u32); 4] = [
+    ("Pulling apart (ridges, rifts)", 0xe66767),
+    ("Sinking (trenches, arcs)", 0x3987e5),
+    ("Continents colliding", 0xe0a526),
+    ("Sliding past", 0x199e70),
+];
+
+/// Quiet tones that tell neighbouring plates apart without competing with
+/// the colours of their edges.
+const PLATE_TONES: [u32; 6] = [0x3a3f47, 0x5b6068, 0x4a4640, 0x6b665d, 0x465048, 0x5d5364];
+
+fn edge_kind(b: Boundary) -> Option<usize> {
+    match b {
+        Boundary::None => None,
+        Boundary::Divergent => Some(0),
+        Boundary::Trench | Boundary::Overriding => Some(1),
+        Boundary::Collision => Some(2),
+        Boundary::Transform => Some(3),
+    }
+}
+
+/// The rock lying at the surface of a crustal column: whatever covers it
+/// more than thinly.
+pub fn surface_rock(column: &Column) -> usize {
+    let cover = column.thickness_of(SEDIMENT) + column.thickness_of(CARBONATE);
+    if cover > 300.0 {
+        if column.thickness_of(CARBONATE) > column.thickness_of(SEDIMENT) {
+            CARBONATE
+        } else {
+            SEDIMENT
+        }
+    } else if column.is_continental() {
+        GRANITE
+    } else {
+        BASALT
+    }
 }
 
 /// What a strain mainly lives on, for the metabolism map.
@@ -267,7 +324,7 @@ impl Legend {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 25] = [
+    pub const ALL: [Overlay; 32] = [
         Overlay::Satellite,
         Overlay::Elevation,
         Overlay::Temperature,
@@ -291,6 +348,13 @@ impl Overlay {
         Overlay::Oxygen,
         Overlay::Organics,
         Overlay::Nutrients,
+        Overlay::Plates,
+        Overlay::CrustAge,
+        Overlay::Rock,
+        Overlay::CrustThickness,
+        Overlay::HeatFlow,
+        Overlay::Volcanoes,
+        Overlay::Erosion,
         Overlay::CellArea,
         Overlay::Plain,
     ];
@@ -322,14 +386,31 @@ impl Overlay {
             Overlay::Oxygen => "Water: dissolved oxygen",
             Overlay::Organics => "Water: organic food",
             Overlay::Nutrients => "Water: nutrients",
+            Overlay::Plates => "Geology: plates",
+            Overlay::CrustAge => "Geology: age of the crust",
+            Overlay::Rock => "Geology: rock",
+            Overlay::CrustThickness => "Geology: crust thickness",
+            Overlay::HeatFlow => "Geology: heat flow",
+            Overlay::Volcanoes => "Geology: volcanoes",
+            Overlay::Erosion => "Geology: erosion",
         }
     }
 
     /// Whether colours change as the simulation runs.
     pub fn is_live(self) -> bool {
-        !matches!(
+        !matches!(self, Overlay::Latitude | Overlay::CellArea | Overlay::Plain)
+    }
+
+    /// Whether the map shows the geology, which noise worlds lack.
+    pub fn is_geology(self) -> bool {
+        matches!(
             self,
-            Overlay::Latitude | Overlay::CellArea | Overlay::Plain | Overlay::Elevation
+            Overlay::Plates
+                | Overlay::CrustAge
+                | Overlay::Rock
+                | Overlay::CrustThickness
+                | Overlay::HeatFlow
+                | Overlay::Volcanoes
         )
     }
 
@@ -341,6 +422,8 @@ impl Overlay {
         let year = c.stats.last_year.as_ref();
         let life = &state.life;
         let veg = &state.vegetation;
+        let geology = state.geology.as_ref();
+        let crust = |cell: u32| geology.and_then(|g| g.parcel_at(cell));
         let air_oxygen = state.planet().atmosphere.o2 / 0.21;
         let saturated = 0.25 * life.params.mixed_layer;
         // Animals per km² of the real planet: each one on the living surface
@@ -410,6 +493,22 @@ impl Overlay {
                     // The scarcer of N and P, as P-equivalents (N/16).
                     Overlay::Nutrients => (life.pool(cell, pool::NITROGEN) / 16.0)
                         .min(life.pool(cell, pool::PHOSPHORUS)),
+                    // The kind of boundary, or −1 inside a plate.
+                    Overlay::Plates => geology
+                        .and_then(|g| edge_kind(g.map.boundary[i]))
+                        .map_or(-1.0, |k| k as f64),
+                    // Myr; continents have none that means much.
+                    Overlay::CrustAge => crust(cell)
+                        .filter(|p| !p.column.is_continental())
+                        .map_or(-1.0, |_| geology.unwrap().age_at(cell)),
+                    Overlay::Rock => crust(cell).map_or(-1.0, |p| surface_rock(&p.column) as f64),
+                    Overlay::CrustThickness => {
+                        crust(cell).map_or(f64::NAN, |p| p.column.thickness() / 1e3)
+                    }
+                    Overlay::HeatFlow => geology.map_or(f64::NAN, |g| g.map.heat_flow[i] * 1e3),
+                    // Metres per million years.
+                    Overlay::Volcanoes => geology.map_or(f64::NAN, |g| g.map.volcanism[i] * 1e6),
+                    Overlay::Erosion => t.erosion[i] * 1e6,
                 }) as f32
             })
             .collect()
@@ -420,7 +519,133 @@ impl Overlay {
         let terrain = &state.terrain;
         let n = values.len();
         let ocean = terrain.ocean_mask();
+        if self.is_geology() && state.geology.is_none() {
+            return (
+                vec![hex(PLAIN); n],
+                Legend::none(
+                    "This world's landscape came from noise. Start plate tectonics in the Geology tab.",
+                ),
+            );
+        }
         match self {
+            Overlay::Plates => {
+                let tone = plate_tones(state);
+                (
+                    (0..n)
+                        .map(|i| {
+                            if values[i] >= 0.0 {
+                                hex(EDGES[values[i] as usize].1)
+                            } else {
+                                // Continents stand out a little.
+                                let g = state.geology.as_ref().unwrap();
+                                let land = g
+                                    .parcel_at(i as u32)
+                                    .is_some_and(|p| p.column.is_continental());
+                                lerp(tone[i], hex(0xffffff), if land { 0.22 } else { 0.0 })
+                            }
+                        })
+                        .collect(),
+                    Legend::categorical(
+                        EDGES.iter().map(|&(name, c)| (name, hex(c))).collect(),
+                        "Grey tones are plates, lighter where they carry continents. Arrows show where they are going.",
+                    ),
+                )
+            }
+            Overlay::CrustAge => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.0 {
+                            hex(PLAIN)
+                        } else {
+                            // Young floor light, old floor dark.
+                            sequential(1.0 - values[i] / 200.0)
+                        }
+                    })
+                    .collect(),
+                Legend {
+                    scale: Scale::Sequential,
+                    low: "200+ Myr".into(),
+                    mid: None,
+                    high: "new".into(),
+                    note: "Time since ocean floor formed at a ridge. Continents, far older, are grey.",
+                    categories: Vec::new(),
+                },
+            ),
+            Overlay::Rock => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.0 {
+                            hex(PLAIN)
+                        } else {
+                            let c = hex(ROCKS[values[i] as usize].1);
+                            // The sea floor is darker, so coasts show.
+                            if ocean[i] {
+                                lerp(c, hex(0x101418), 0.45)
+                            } else {
+                                c
+                            }
+                        }
+                    })
+                    .collect(),
+                Legend::categorical(
+                    ROCKS.iter().map(|&(name, c)| (name, hex(c))).collect(),
+                    "What lies at the surface; darker under the sea. Basalt and limestone weather fastest.",
+                ),
+            ),
+            Overlay::CrustThickness => (
+                values
+                    .iter()
+                    .map(|&v| sequential(log_scale(v, 5.0, 70.0)))
+                    .collect(),
+                Legend::sequential(
+                    "5 km",
+                    "70 km",
+                    "Thick, light crust floats high: continents and mountain ranges. Logarithmic.",
+                ),
+            ),
+            Overlay::HeatFlow => (
+                values
+                    .iter()
+                    .map(|&v| sequential(log_scale(v, 25.0, 400.0)))
+                    .collect(),
+                Legend::sequential(
+                    "25 mW/m²",
+                    "400 mW/m²",
+                    "Heat rising through the ground: most at young ocean ridges, least through old continents. Logarithmic.",
+                ),
+            ),
+            Overlay::Volcanoes => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] < 0.1 {
+                            empty(ocean[i])
+                        } else {
+                            sequential(log_scale(values[i], 0.1, 1_000.0).max(0.04))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "0.1 m/Myr",
+                    "1,000 m/Myr",
+                    "Lava and magma added to the crust: ridges, arcs over trenches, and hotspots. Logarithmic.",
+                ),
+            ),
+            Overlay::Erosion => (
+                (0..n)
+                    .map(|i| {
+                        if ocean[i] {
+                            hex(ZONE_OCEAN)
+                        } else {
+                            sequential(log_scale(values[i], 1.0, 2_000.0))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "1 m/Myr",
+                    "2,000 m/Myr",
+                    "How fast rivers wear the land down. Fresh rock feeds soils and draws CO₂ from the air. Logarithmic.",
+                ),
+            ),
             Overlay::Satellite => (
                 (0..n).map(|i| satellite(state, i)).collect(),
                 Legend::none(if state.vegetation.is_alive() {
@@ -756,6 +981,46 @@ impl Overlay {
     }
 }
 
+/// A tone for every cell such that plates that touch differ where they can:
+/// each plate, largest first, takes the tone its neighbours use least.
+fn plate_tones(state: &WorldState) -> Vec<Rgb> {
+    let Some(g) = &state.geology else {
+        return Vec::new();
+    };
+    let plates = g.plates.len();
+    let mut touching = vec![std::collections::BTreeSet::new(); plates];
+    let on = |c: u32| g.map.plate[c as usize] as usize;
+    for c in state.grid.cells() {
+        for &nb in state.grid.neighbours(c) {
+            let (p, q) = (on(c), on(nb));
+            if p != q && p < plates && q < plates {
+                touching[p].insert(q);
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..plates).collect();
+    order.sort_by(|&a, &b| {
+        g.plates[b]
+            .area
+            .total_cmp(&g.plates[a].area)
+            .then(a.cmp(&b))
+    });
+    let mut tone = vec![usize::MAX; plates];
+    for p in order {
+        // Start from the plate's own number, so tones stay put over time.
+        let first = g.plates[p].id as usize;
+        tone[p] = (0..PLATE_TONES.len())
+            .map(|k| (first + k) % PLATE_TONES.len())
+            .min_by_key(|&t| touching[p].iter().filter(|&&q| tone[q] == t).count())
+            .unwrap();
+    }
+    state
+        .grid
+        .cells()
+        .map(|c| tone.get(on(c)).map_or(hex(PLAIN), |&t| hex(PLATE_TONES[t])))
+        .collect()
+}
+
 /// Depth in the blue arm, height in the red arm; square-root scaled so
 /// shallow seas and lowlands still separate.
 fn elevation_colour(h: f32, max_land: f32, max_depth: f32) -> Rgb {
@@ -865,9 +1130,16 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
         | Overlay::Plain
         | Overlay::ClimateZones
         | Overlay::CellArea
+        | Overlay::Plates
+        | Overlay::Rock
         | Overlay::Metabolism => {
             return None;
         }
+        Overlay::CrustAge if value < 0.0 => return None,
+        Overlay::CrustAge => format!("{value:.0} Myr"),
+        Overlay::CrustThickness => format!("{value:.1} km"),
+        Overlay::HeatFlow => format!("{value:.0} mW/m²"),
+        Overlay::Volcanoes | Overlay::Erosion => format!("{} m/Myr", significant(value)),
         Overlay::Biomass => format!("{} g C/m²", significant(value)),
         Overlay::LeafCover => format!("LAI {value:.2}"),
         Overlay::CanopyHeight => format!("{} m", significant(value)),

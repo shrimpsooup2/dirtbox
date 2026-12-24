@@ -54,11 +54,12 @@ COMMANDS:
                    --animals <kind>     release grazer, browser or filter animals
                    --animal-count <n>   how many to release (default 200)
                    --animals-after <y>  planet years of plant growth first (default 3)
+                   --noise-terrain true random terrain instead of a tectonic history
     geology      Grow a planet by plate tectonics and run it through deep time
                    --preset <name>      planet preset (default earth)
                    --myr <m>            million years to run (default 100)
                    --step <m>           million years between lines (default 20)
-                   --history <m>        history before the start (default 400)
+                   --history <m>        history before the start (default: what the planet needs)
                    --subdivision <n>    grid subdivision (default 16)
                    --seed <s>           world seed (default 1)
                    --carbon-cycle true  let volcanoes and weathering set the CO₂
@@ -108,6 +109,7 @@ fn main() -> ExitCode {
                 "animals",
                 "animal-count",
                 "animals-after",
+                "noise-terrain",
             ],
         )
         .and_then(life),
@@ -146,7 +148,7 @@ fn geology(opts: Options) -> Result<(), String> {
         preset: climate_cmd::preset_by_name(&preset)?,
         seed: opts.get("seed")?.unwrap_or(1),
         subdivision: opts.get("subdivision")?.unwrap_or(16),
-        history: opts.get("history")?.unwrap_or(400.0),
+        history: opts.get("history")?,
         myr: opts.get("myr")?.unwrap_or(100.0),
         step: opts.get("step")?.unwrap_or(20.0),
         carbon_cycle: opts.get("carbon-cycle")?.unwrap_or(false),
@@ -421,6 +423,7 @@ fn life(o: Options) -> Result<(), String> {
         .map(|m| life_cmd::milestone_by_name(&m))
         .transpose()?;
     life_cmd::run(life_cmd::LifeRun {
+        noise_terrain: o.get("noise-terrain")?.unwrap_or(false),
         preset,
         years: o.get("years")?.unwrap_or(50.0),
         subdivision: o.get("subdivision")?.unwrap_or(16),

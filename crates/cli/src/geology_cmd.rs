@@ -12,8 +12,9 @@ pub struct GeologyRun {
     pub preset: Preset,
     pub seed: u64,
     pub subdivision: u32,
-    /// Tectonic history before the world begins, Myr.
-    pub history: f64,
+    /// Tectonic history before the world begins, Myr (default: as long as
+    /// this planet needs).
+    pub history: Option<f64>,
     /// Time to run after that, and between printed lines, Myr.
     pub myr: f64,
     pub step: f64,
@@ -24,17 +25,17 @@ pub struct GeologyRun {
 }
 
 pub fn run(cfg: GeologyRun) -> Result<(), String> {
-    if !(cfg.step > 0.0 && cfg.myr >= 0.0 && cfg.history >= 0.0) {
+    if !(cfg.step > 0.0 && cfg.myr >= 0.0 && cfg.history.is_none_or(|h| h >= 0.0)) {
         return Err("--step must be > 0; --myr and --history ≥ 0".into());
     }
+    let mut options = GenerateOptions::for_planet(&cfg.preset.params());
+    options.history = cfg.history.unwrap_or(options.history);
+    let history = options.history;
     let mut config = WorldConfig {
         seed: cfg.seed,
         grid_subdivision: cfg.subdivision,
         run_life: false,
-        landscape: Landscape::Tectonic(GenerateOptions {
-            history: cfg.history,
-            ..Default::default()
-        }),
+        landscape: Landscape::Tectonic(options),
         ..WorldConfig::from_preset(cfg.preset)
     };
     config.climate.carbon_cycle = cfg.carbon_cycle;
@@ -48,7 +49,7 @@ pub fn run(cfg: GeologyRun) -> Result<(), String> {
         "{} · {} cells · {:.0} Myr of history grown in {:.1} s",
         cfg.preset.name(),
         world.state().grid.cell_count(),
-        cfg.history,
+        history,
         started.elapsed().as_secs_f64()
     );
     println!(
@@ -103,7 +104,7 @@ fn report(world: &World, heard: &mut f64) {
         stats.ocean_age,
         stats.highest,
         (1.0 - s.terrain.ocean_fraction(&s.grid)) * 100.0,
-        s.terrain.vents.iter().map(|&v| v as f64).sum::<f64>(),
+        s.terrain.vents.iter().sum::<f64>(),
         s.planet().terrain.tectonic_activity,
         s.climate.weathering(&s.grid, &s.terrain, s.planet()),
         air.co2 / air.pressure_bar() * 1e6,

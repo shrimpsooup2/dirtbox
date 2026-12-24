@@ -49,6 +49,8 @@ const WIND_INTERVAL: f64 = 6.0 * 3600.0;
 
 /// Distance over which condensation heating spreads, m.
 const LATENT_LENGTH: f64 = 300e3;
+/// Time that heat stays aloft before weather brings it down, s.
+const ALOFT_TIME: f64 = 5.0 * 86_400.0;
 
 /// How sunlight is applied each step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +145,11 @@ impl Default for ClimateParams {
 const EARTH_RUNOFF: f64 = 8.05e-6;
 const EARTH_LAND_AREA: f64 = 1.49e14;
 const EARTH_AREA: f64 = 5.1e14;
+/// Weathering of a whole Earth over what its land would do if rain and
+/// erosion were spread evenly. Most land is too dry or too flat to weather
+/// much, and wet mountains do most of the work. Mean of six simulated Earths
+/// (0.2–0.65).
+const PATCHINESS: f64 = 0.53;
 
 /// Inputs for one climate step.
 pub struct StepInputs<'a> {
@@ -198,6 +205,8 @@ pub struct Climate {
     pub temperature: Vec<f64>,
     /// Water vapour column, kg m⁻².
     pub vapour: Vec<f64>,
+    /// Heat of condensation still high in the air, J m⁻².
+    pub aloft: Vec<f64>,
     /// Sea ice thickness, m.
     pub sea_ice: Vec<f64>,
     /// Snow (water equivalent), kg m⁻².
@@ -311,6 +320,7 @@ impl Climate {
             radius,
             temperature,
             vapour,
+            aloft: vec![0.0; n],
             sea_ice,
             snow,
             soil,
@@ -525,48 +535,70 @@ impl Climate {
                 * speed
                 * saturation_specific_humidity(t, pressure)
                 * (1.0 - rh).max(0.0);
-            let (rate, latent) = if ocean[i] {
+            // What evaporates at the present temperature, its latent heat, and
+            // the most there is to evaporate.
+            let (wanted, latent, supply) = if ocean[i] {
                 if ice_cover {
-                    let e = (0.05 * potential).min(self.sea_ice[i] * ICE_DENSITY / dt);
-                    self.sea_ice[i] -= e * dt / ICE_DENSITY;
-                    (e, LATENT_VAPORISATION + LATENT_FUSION)
+                    let ice = self.sea_ice[i] * ICE_DENSITY / dt;
+                    (0.05 * potential, LATENT_VAPORISATION + LATENT_FUSION, ice)
                 } else {
-                    self.ocean_water -= potential * dt * self.geo.area[i];
-                    (potential, LATENT_VAPORISATION)
+                    (potential, LATENT_VAPORISATION, f64::INFINITY)
                 }
             } else if is_lake {
-                self.ocean_water -= potential * dt * self.geo.area[i];
-                (potential, LATENT_VAPORISATION)
+                (potential, LATENT_VAPORISATION, f64::INFINITY)
             } else if self.snow[i] > 1.0 {
-                let e = (0.3 * potential).min(self.snow[i] / dt);
-                self.snow[i] -= e * dt;
-                (e, LATENT_VAPORISATION + LATENT_FUSION)
+                let snow = self.snow[i] / dt;
+                (0.3 * potential, LATENT_VAPORISATION + LATENT_FUSION, snow)
             } else {
                 // Roots draw water from deeper down: transpiration keeps
                 // going as the topsoil dries.
                 let leaves = self.canopy.get(i).copied().unwrap_or(0.0);
                 let access =
                     ((self.soil[i] / p.soil_capacity) * (1.0 + 0.5 * leaves)).clamp(0.0, 1.0);
-                let e = (potential * access).min(self.soil[i] / dt);
-                self.soil[i] -= e * dt;
-                (e, LATENT_VAPORISATION)
+                let soil = self.soil[i] / dt;
+                (potential * access, LATENT_VAPORISATION, soil)
             };
-            self.vapour[i] += rate * dt;
-            self.evaporation[i] = rate;
 
             // Implicit energy balance with linearised outgoing radiation (and
             // conduction through sea ice from the water below).
-            let mut forcing = absorbed - outgoing_longwave(t, tau) - latent * rate;
-            let mut stiffness = outgoing_longwave_derivative(t, tau);
+            let glow = outgoing_longwave(t, tau, self.vapour[i], g);
+            let mut gain = absorbed - glow.flux;
+            let mut stiffness = glow.slope;
             let ice_k = if ice_cover {
                 let k = p.ice_conductivity / self.sea_ice[i].max(0.1);
-                forcing += k * (FREEZING_SEA - t);
+                gain += k * (FREEZING_SEA - t);
                 stiffness += k;
                 k
             } else {
                 0.0
             };
-            let new_t = t + dt * forcing / (capacity[i] + dt * stiffness);
+            // Evaporation cools the surface, and a cooler surface evaporates
+            // less: over land, whose skin holds little heat, the two must be
+            // solved together or a hot day would boil the soil dry and freeze
+            // it. `growth` is the change of the flux per kelvin.
+            let balance = |flux: f64, growth: f64| {
+                t + dt * (gain - latent * flux) / (capacity[i] + dt * (stiffness + latent * growth))
+            };
+            let growth = wanted * saturation_growth(t);
+            let mut new_t = balance(wanted, growth);
+            let mut rate = wanted + growth * (new_t - t);
+            // `max`: a guard against stores a rounding error below zero.
+            let supply = supply.max(0.0);
+            if !(0.0..=supply).contains(&rate) {
+                rate = rate.clamp(0.0, supply);
+                new_t = balance(rate, 0.0);
+            }
+            if ice_cover {
+                self.sea_ice[i] -= rate * dt / ICE_DENSITY;
+            } else if ocean[i] || is_lake {
+                self.ocean_water -= rate * dt * self.geo.area[i];
+            } else if self.snow[i] > 1.0 {
+                self.snow[i] -= rate * dt;
+            } else {
+                self.soil[i] -= rate * dt;
+            }
+            self.vapour[i] += rate * dt;
+            self.evaporation[i] = rate;
             if ice_cover {
                 // Heat drawn up through the ice freezes more water at its base.
                 let conducted = ice_k * (FREEZING_SEA - new_t);
@@ -577,8 +609,7 @@ impl Climate {
                 }
             }
             self.temperature[i] = new_t;
-            self.olr[i] =
-                outgoing_longwave(t, tau) + outgoing_longwave_derivative(t, tau) * (new_t - t);
+            self.olr[i] = glow.flux + glow.slope * (new_t - t);
         }
 
         // --- Transport by the wind ------------------------------------------
@@ -644,14 +675,19 @@ impl Climate {
         }
         // Condensation heats the air aloft, which spreads it over hundreds of
         // kilometres before it reaches the surface. Smooth the released heat
-        // over a fixed length (conservatively), then warm each cell by its share.
+        // over a fixed length (conservatively). It warms the whole column of
+        // air, which passes it down over days: put on the thin skin of the
+        // land at once, one day's storm would bake it and the next freeze it.
         let mut latent_per_area: Vec<f64> =
             (0..n).map(|i| latent_heat[i] / self.geo.area[i]).collect();
         transport::smooth(&self.geo, &mut latent_per_area, LATENT_LENGTH);
+        let come_down = 1.0 - (-dt / ALOFT_TIME).exp();
         for i in 0..n {
-            theta[i] += latent_per_area[i] / capacity[i];
+            let heat = (self.aloft[i] + latent_per_area[i]) * come_down;
+            self.aloft[i] += latent_per_area[i] - heat;
+            theta[i] += heat / capacity[i];
+            latent_added += heat * self.geo.area[i];
         }
-        latent_added += latent_heat.iter().sum::<f64>();
 
         // Advective-form transport is not exactly conservative where the wind
         // converges; return any drift evenly so energy is conserved.
@@ -919,7 +955,7 @@ impl Climate {
             })
             .sum();
         // Per planet surface, so that worlds of any size compare.
-        taken / (EARTH_LAND_AREA * planet.body.surface_area() / EARTH_AREA)
+        taken / (PATCHINESS * EARTH_LAND_AREA * planet.body.surface_area() / EARTH_AREA)
     }
 
     pub fn summary(&self, grid: &GeodesicGrid, terrain: &Terrain) -> GlobalSummary {
@@ -1190,6 +1226,7 @@ pub fn spin_up(
         let t_new = coarse.temperature[ki] - lapse * dh;
         fine.temperature[i] = t_new;
         fine.vapour[i] = coarse.vapour[ki].min(saturated_column_water(t_new, g));
+        fine.aloft[i] = coarse.aloft[ki];
         let fine_ocean = terrain.is_ocean(c);
         let coarse_ocean = coarse_terrain.is_ocean(k);
         if fine_ocean {

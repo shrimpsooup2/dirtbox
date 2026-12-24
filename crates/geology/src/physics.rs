@@ -245,6 +245,13 @@ impl Physics {
         EARTH_RIDGE_CRUST * melt.max(0.05) * EARTH_GRAVITY / self.gravity
     }
 
+    /// Carbon in ridge magma relative to Earth's today. The column that
+    /// melts and the share of it that melts both grow in step, so the crust
+    /// grows with the square of the column its carbon comes from.
+    pub fn ridge_dilution(&self, temperature: f64) -> f64 {
+        (EARTH_RIDGE_CRUST / self.ridge_crust(temperature)).sqrt()
+    }
+
     /// Force per metre needed to slide on a plate-boundary fault through a
     /// lithosphere `lid` thick, N m⁻¹.
     pub fn strength(&self, lid: f64) -> f64 {

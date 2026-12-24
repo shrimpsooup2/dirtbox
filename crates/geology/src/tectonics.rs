@@ -13,6 +13,7 @@ use crate::events::EventKind;
 use crate::physics::{GRANITE_HEAT, MANTLE_DENSITY, MYR, TENSILE_STRENGTH};
 use crate::plate::{Mobility, NONE, Plate, Rotation, Slab, TorqueBalance};
 use crate::rock::{BASALT, CARBONATE, CARBONATE_PER_MOL, Column, GRANITE, ROCKS, SEDIMENT};
+use crate::tools::NUDGE_FORCE;
 use crate::{Boundary, Geology, Parcel, corners_around, grid_spacing};
 
 /// How often plates are tested for break-up, Myr.
@@ -36,9 +37,10 @@ const CREEP_SPEED: f64 = 3.2e-11;
 /// on Earth (the Atlantic opened along the scar of an older ocean).
 const STUCK_SPEED: f64 = 8.0e-11;
 const HEALING_TIME: f64 = 150.0;
-/// Share of a slab's pull that also draws the plate above it toward the
-/// trench, through the mantle flow it drives.
-const SUCTION: f64 = 0.2;
+/// How hard the mantle flow around a sinking slab draws the plate above it
+/// toward the trench, relative to the slab's own pull. The plate can at most
+/// keep up with the flow, which moves as fast as the slab would sink freely.
+const SUCTION: f64 = 0.45;
 /// A plate that is already sinking keeps sinking: starting a new fault costs
 /// this much in height of buoyancy, m...
 const FAULT_MEMORY: f64 = 1_500.0;
@@ -82,6 +84,8 @@ const PLUME_CARBON: f64 = 0.13;
 const MAGMA_HEAD: f64 = 0.12 * 0.4;
 /// Viscosity of hot, flowing lower crust, Pa s.
 const CRUST_VISCOSITY: f64 = 1.0e19;
+/// Longest step for that flow, Myr.
+const CREEP_STEP: f64 = 0.25;
 /// Time dense eclogite takes to drip off the base of the crust, Myr.
 const DRIP_TIME: f64 = 10.0;
 /// Sediment deeper than this is cooked into granite and gneiss, m, over
@@ -138,8 +142,8 @@ struct Hanging {
     drag: f64,
     /// Most the plate's edge can bear, N.
     holds: f64,
-    /// Weight over each plate it dives beneath, by plate id.
-    under: BTreeMap<u32, f64>,
+    /// Weight and drag beneath each parcel it dives under.
+    under: BTreeMap<u32, (f64, f64)>,
 }
 
 /// Finds which way each fault faces from the cell edges around it. Along a
@@ -285,7 +289,6 @@ impl Geology {
 
         // Slabs pull their plates and are held back by the mantle. Those
         // hanging from the same parcel act together.
-        let index = |id: u32| self.plates.iter().position(|p| p.id == id);
         let slab_drag = self.physics.slab_drag(temperature) / self.physics.slab_reach();
         let width = grid_spacing(grid) * radius;
         let mut hung: BTreeMap<u32, Hanging> = Default::default();
@@ -308,7 +311,11 @@ impl Geology {
                 h.axis += x.cross(d) * s.weight;
                 h.weight += s.weight;
                 h.drag += slab_drag * s.area;
-                *h.under.entry(s.under).or_default() += s.weight;
+                if let Some(b) = self.above(grid, x, d, s.under) {
+                    let u = h.under.entry(b).or_default();
+                    u.0 += s.weight;
+                    u.1 += slab_drag * s.area;
+                }
             }
         }
         let hung: Vec<(usize, Hanging)> = hung
@@ -329,7 +336,7 @@ impl Geology {
                 (h.weight, h.drag)
             }
         };
-        let extra: Vec<Vec3> = self
+        let nudges: Vec<Vec3> = self
             .plates
             .iter()
             .map(|p| {
@@ -343,11 +350,21 @@ impl Geology {
 
         // Fault friction depends on the sliding speed it allows, so iterate.
         let count = self.plates.len();
-        let mut fixed = extra;
+        let mut fixed = nudges.clone();
         let mut held = vec![Mobility::default(); count];
         for (a, p) in self.parcels.iter().enumerate() {
             fixed[p.plate as usize] += torque[a];
             held[p.plate as usize].add(&drag[a]);
+        }
+        // The player's nudge pulls like a strong slab, so the mantle holds it
+        // back like one: the plate moves no faster than such a slab sinks.
+        for (p, nudge) in nudges.iter().enumerate() {
+            let pull = nudge.length();
+            if pull > 0.0 {
+                let width = pull / (NUDGE_FORCE * radius);
+                let drag = self.physics.slab_drag(temperature) * width * r2;
+                held[p].add(&Mobility::axial(*nudge * (1.0 / pull), drag));
+            }
         }
         let mut spin: Vec<Vec3> = self.plates.iter().map(|p| p.spin * (1.0 / MYR)).collect();
         let friction = |e: &Edge, spin: &[Vec3]| {
@@ -375,10 +392,11 @@ impl Geology {
                 balance.add_torque(p, h.axis * (pull * radius));
                 balance.add_resistance(p, p, &Mobility::axial(h.axis, drag * r2), 1.0);
                 // The flow a slab drives draws the plate above it in.
-                for (&id, &weight) in &h.under {
-                    if let Some(q) = index(id) {
-                        balance.add_torque(q, h.axis * (-SUCTION * weight * radius));
-                    }
+                for (&b, &(weight, drag)) in &h.under {
+                    let q = self.parcels[b as usize].plate as usize;
+                    balance.add_torque(q, h.axis * (-SUCTION * weight * radius));
+                    let m = Mobility::axial(h.axis, SUCTION * drag * r2);
+                    balance.add_resistance(q, q, &m, 1.0);
                 }
             }
             for e in &edges {
@@ -392,8 +410,14 @@ impl Geology {
                 balance.add_resistance(q, p, &m, -1.0);
             }
             let next = balance.solve();
+            // Settled once no plate changes by more than a thousandth.
+            let mut settled = true;
             for (s, n) in spin.iter_mut().zip(next) {
+                settled &= (n - *s).length() <= 1e-3 * n.length();
                 *s = (*s + n) * 0.5;
+            }
+            if settled {
+                break;
             }
         }
         for (a, h) in &hung {
@@ -401,6 +425,10 @@ impl Geology {
             let (pull, held) = slab_pull(h, spin[p]);
             torque[*a] += h.axis * (pull * radius);
             drag[*a].add(&Mobility::axial(h.axis, held * r2));
+            for (&b, &(weight, held)) in &h.under {
+                torque[b as usize] += h.axis * (-SUCTION * weight * radius);
+                drag[b as usize].add(&Mobility::axial(h.axis, SUCTION * held * r2));
+            }
         }
         for e in &mut edges {
             let (slip, c) = friction(e, &spin);
@@ -419,6 +447,24 @@ impl Geology {
             torque,
             drag,
         }
+    }
+
+    /// The parcel of plate `id` that a slab dives under: at `x`, where it
+    /// went down, or a little further along its way `d`.
+    fn above(&self, grid: &GeodesicGrid, x: Vec3, d: Vec3, id: u32) -> Option<u32> {
+        let step = grid_spacing(grid);
+        let mut x = x;
+        let mut cell = grid.locate(x);
+        for _ in 0..4 {
+            let a = self.map.parcel[cell as usize];
+            if a != NONE && self.plates[self.parcels[a as usize].plate as usize].id == id {
+                return Some(a);
+            }
+            let on = d - x * d.dot(x);
+            x = (x + on * step).normalized();
+            cell = grid.locate_from(cell, x);
+        }
+        None
     }
 
     /// The parcel a slab hangs from: the nearest one back from where it sank.
@@ -1659,11 +1705,15 @@ impl Geology {
                     .min(self.parcels[e.parcels.1 as usize].lid);
                 // A continent being stretched melts little until it is thin.
                 let melt = (1.0 - thin / 100e3).max(0.0) * crust * area;
+                // All the carbon of the rock that melts goes with the first
+                // melt. Hotter mantle melts deeper and further, so its
+                // thicker crust holds less in each kg (∝ 1/√thickness).
+                let dilution = self.physics.ridge_dilution(self.mantle.temperature);
                 self.tally.new_floor += area;
                 self.tally.ridge += melt;
                 for c in [e.cells.0, e.cells.1] {
                     self.tally.volcanic[c as usize] += 0.5 * melt;
-                    self.tally.carbon[c as usize] += 0.5 * melt * RIDGE_CARBON;
+                    self.tally.carbon[c as usize] += 0.5 * melt * RIDGE_CARBON * dilution;
                 }
             }
         }
@@ -1673,6 +1723,18 @@ impl Geology {
     /// and mountains spread under their own weight, over the edge of the next
     /// plate too where continents press together.
     pub(crate) fn creep(&mut self, grid: &GeodesicGrid, dt: f64) {
+        // Hot crust settles much faster than plates move.
+        let steps = (dt / CREEP_STEP).ceil().max(1.0);
+        for _ in 0..steps as usize {
+            if !self.creep_once(grid, dt / steps) {
+                break;
+            }
+        }
+    }
+
+    /// One short step of [`creep`](Self::creep). Returns whether any crust is
+    /// soft enough to flow.
+    fn creep_once(&mut self, grid: &GeodesicGrid, dt: f64) -> bool {
         let radius = self.physics.radius;
         let r2 = radius * radius;
         let temperature = self.mantle.temperature;
@@ -1688,6 +1750,9 @@ impl Geology {
                 (self.parcel_height(a), channel, h)
             })
             .collect();
+        if state.iter().all(|s| s.1 <= 0.0) {
+            return false;
+        }
         let mobility = 2_850.0 * self.physics.gravity / (12.0 * CRUST_VISCOSITY) * dt * MYR;
         let moves: Vec<Vec<(u32, f64)>> = (0..self.parcels.len())
             .into_par_iter()
@@ -1737,6 +1802,7 @@ impl Geology {
                 }
             }
         }
+        true
     }
 
     /// How far the weight of a sinking slab drags down the plate's edge:

@@ -11,25 +11,35 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 ## Status
 
 Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
-(multicellularity and producers) and 4 (motile bodies and metabolism) are done.
+(multicellularity and producers), 4 (motile bodies and metabolism) and G (geology and
+plate tectonics) are done.
 
 | Crate | What it does |
 |---|---|
 | `crates/core` | SI constants, clocks (sim / planet / geologic, with a season-speed knob), step levels, deterministic RNG streams, sphere math |
 | `crates/grid` | Geodesic hex grid (10n²+2 cells), neighbours, Voronoi areas and corners, edge geometry, point → cell lookup |
 | `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; seven presets; noise terrain, vents and terraforming brushes |
-| `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, rivers and lakes, climate zones, optional carbon cycle |
+| `crates/geology` | Plates that move by a balance of forces, crust and mantle, volcanoes, mountains, erosion and sediment, sea level, and growing worlds with a tectonic history |
+| `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, rivers and lakes, climate zones, optional carbon cycle with weathering per cell |
 | `crates/chemistry` | Dissolved pools, microbial genomes with eight metabolic pathways, strain fields, metabolism, dispersal, mutation, milestones |
 | `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution) and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
-| `crates/sim` | The world (planet, terrain, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
+| `crates/sim` | The world (planet, geology, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
 | `crates/hw` | Hardware detection, calibration benchmark, population-budget recommendation |
 | `crates/cli` | The `dirtbox` command-line tool |
-| `crates/viewer` | The 3D globe: satellite view, climate and life overlays, Life tab, planet editor, terraforming, new-world dialog, cell inspector, calibration |
+| `crates/viewer` | The 3D globe: satellite view, climate, life and geology overlays, Life and Geology tabs, planet editor, terraforming, new-world dialog, cell inspector, calibration |
 
 Calibrated against Earth: mean ~287 K, ~11% ice, ~64% cloud, ~2.4 mm/day of rain, and
 +3.9 K for doubled CO₂. The tests check that seasons flip between hemispheres, deserts
 form in the subtropics, mountains cast rain shadows, a dimmer sun freezes the planet,
 a snowball stays frozen, and terraformed mountains turn cold.
+
+New worlds have a past. Continents drift, collide and split; ocean floor is born at ridges
+and sinks at trenches; mountains rise where plates meet and rivers wear them down; hotspots
+leave chains of islands. No speed or path is set: plates move by slab pull, ridge push, drag
+and friction, and a small or dry world locks into a single shell. Volcanoes breathe out CO₂
+and fresh rock takes it up, so raising a mountain range cools the planet. The tests check
+ocean-floor ages, mountains, hotspot chains, continents gathering and breaking up, locked
+worlds, exact rock and carbon budgets, and replay.
 
 Life starts as base bacteria (warm-water fermenters) at hydrothermal vents. Every other
 metabolism has to evolve: methanogenesis, chemosynthesis, anoxygenic and oxygenic
@@ -66,9 +76,9 @@ real animals in what it eats. The tests check that ledgers balance, fed animals 
 ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
 arrive they forage by random walk.
 
-Next: Phase G (geology and plate tectonics), then W (water: lakes, rivers, groundwater,
-wetlands, ice and salt where geography puts them, and how plants and animals get, keep and
-live in water; design §4.10), then Phase 5 (brains).
+Next: Phase W (water: lakes, rivers, groundwater, wetlands, ice and salt where geography puts
+them, and how plants and animals get, keep and live in water; design §4.10), then Phase 5
+(brains).
 
 ## Build and run
 
@@ -85,6 +95,7 @@ cargo run --release --bin dirtbox -- life --years 60       # run the microbial e
 cargo run --release --bin dirtbox -- life --until oxygenic --structural 5   # fast-forward to a milestone
 cargo run --release --bin dirtbox -- life --preset earth --plants mix --years 15   # plant modern Earth and watch
 cargo run --release --bin dirtbox -- life --preset earth --plants grass --animals grazer --years 10   # then release snails
+cargo run --release --bin dirtbox -- geology --preset earth --myr 100 --step 20   # grow a world, then watch its plates
 cargo run --release -p dirtbox-viewer               # the 3D globe
 ```
 
@@ -94,7 +105,8 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
 - **View** tab: overlays (satellite, elevation, temperature, rain, wind, clouds, snow and
   ice, rivers, climate zones, sunlight, biomass, main metabolism, diversity, dissolved
   oxygen, organic food, nutrients, plant leaf cover, canopy height, growth form, leaf colour,
-  animal density), wind arrows, relief exaggeration. The satellite view greens with
+  animal density, and geology: plates and their edges, crust age and thickness, rock, heat
+  flow, volcanoes, erosion), wind arrows, relief exaggeration. The satellite view greens with
   vegetation.
 - **Life** tab: the biosphere's numbers, which metabolisms exist and when they appeared,
   the most common strains, an event log, a button to seed base bacteria, and
@@ -111,9 +123,14 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
   pair or distant companion), and edit the orbit, tilt, rotation, size and atmosphere live.
   The globe is lit by each star in its own colour. Presets include *Twin suns* and *Second
   sun far away*.
+- **Geology** tab: what the plates are doing, a jump of up to hundreds of millions of years,
+  plate speed, the carbon–silicate cycle, inner heat, and tools that act on the selected
+  cell: nudge or split its plate, place a hotspot, pour out a flood basalt or set off a
+  supervolcano. The event log lists rifts, eruptions and earthquakes; click one to see where.
 - **Terraform** tab: turn the brush on, then left-drag to raise, lower, smooth or
   flatten (right-drag rotates). The sea-level slider floods or drains the planet.
-- **New world…**: pick a preset, seed and grid size, and whether to start with life.
+- **New world…**: pick a preset, seed and grid size, whether to start with life, and whether
+  the land has a tectonic history (up to about a minute to grow) or is random (quick).
   New worlds default to Early Earth with base bacteria.
 - Space pauses and resumes. The speed buttons set sim seconds per real second. At the
   highest speeds the climate is sampled every few days (the date's tooltip says so).

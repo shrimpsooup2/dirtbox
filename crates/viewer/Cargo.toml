@@ -16,6 +16,7 @@ dirtbox-sim.workspace = true
 dirtbox-hw.workspace = true
 dirtbox-planet.workspace = true
 dirtbox-climate.workspace = true
+dirtbox-geology.workspace = true
 dirtbox-chemistry.workspace = true
 dirtbox-organism.workspace = true
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "persistence"] }

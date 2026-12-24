@@ -1,6 +1,8 @@
 //! The viewer application: globe, time controls, planet editor, terraforming,
 //! world creation and the performance (calibration) window.
 
+mod geology;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,8 @@ use crate::calibration::Calibration;
 use crate::camera::{Mat4, OrbitCamera, V3};
 use crate::globe::{FrameUniforms, GlobeMesh, GlobeRenderer};
 use crate::overlay::{self, Legend, Lifestyle, Overlay, Scale};
-use crate::worldgen::{PendingWorld, WorldRecipe};
+use crate::worldgen::{PendingWorld, Work, WorldRecipe};
+use geology::GeologyControls;
 
 /// Grid subdivisions offered for new worlds (cell counts 2,562 to 163,842).
 const GRID_CHOICES: [u32; 5] = [16, 32, 48, 64, 128];
@@ -56,6 +59,7 @@ enum Tab {
     View,
     Life,
     Planet,
+    Geology,
     Terraform,
     Settings,
 }
@@ -94,6 +98,8 @@ struct Loaded {
     legend: Legend,
     colours_dirty: bool,
     positions_dirty: bool,
+    /// Geologic time shown on the globe, Myr.
+    shown_geology: f64,
     last_colouring: Instant,
     summary: GlobalSummary,
     last_summary: Instant,
@@ -119,6 +125,7 @@ pub struct DirtboxApp {
     hovered: Option<CellId>,
     selected: Option<CellId>,
     terraform: Terraform,
+    geology: GeologyControls,
 
     paused: bool,
     speed: f64,
@@ -190,6 +197,7 @@ impl DirtboxApp {
                 flatten_target: None,
                 sea_level: 0.0,
             },
+            geology: GeologyControls::default(),
             paused: false,
             speed: 100.0,
             fast_forward: None,
@@ -209,6 +217,7 @@ impl DirtboxApp {
         })
     }
 
+    /// Shows a newly made world.
     fn install(&mut self, world: World) {
         let mesh = GlobeMesh::build(&world.state().grid);
         self.renderer.lock().unwrap().set_mesh(&mesh);
@@ -218,10 +227,22 @@ impl DirtboxApp {
             .sun_state(world.state().planet_seconds())
             .direction;
         self.camera.lon = sun.longitude() as f32;
-        self.hovered = None;
         self.selected = None;
+        self.show(world, mesh);
+    }
+
+    /// Goes on with a world that spent a while on another thread.
+    fn resume(&mut self, world: World) {
+        let mesh = GlobeMesh::build(&world.state().grid);
+        self.renderer.lock().unwrap().set_mesh(&mesh);
+        self.show(world, mesh);
+    }
+
+    fn show(&mut self, world: World, mesh: GlobeMesh) {
+        self.hovered = None;
         self.fast_forward = None;
         self.terraform.sea_level = world.state().terrain.sea_level();
+        let sim_target_seconds = world.state().now().seconds();
         self.loaded = Some(Loaded {
             summary: world
                 .state()
@@ -233,9 +254,10 @@ impl DirtboxApp {
             legend: Legend::none(""),
             colours_dirty: true,
             positions_dirty: true,
+            shown_geology: 0.0,
             last_colouring: Instant::now(),
             last_summary: Instant::now(),
-            sim_target_seconds: 0.0,
+            sim_target_seconds,
             achieved_speed: 0.0,
         });
     }
@@ -335,6 +357,16 @@ impl DirtboxApp {
         let Some(l) = &mut self.loaded else { return };
         let state = l.world.state();
         let radius = state.planet().body.radius();
+        // The ground itself moves, a little at a time.
+        if let Some(g) = &state.geology
+            && g.time != l.shown_geology
+            && l.last_colouring.elapsed() > Duration::from_millis(100)
+        {
+            l.shown_geology = g.time;
+            l.positions_dirty = true;
+            l.colours_dirty = true;
+            self.terraform.sea_level = state.terrain.sea_level();
+        }
         if l.positions_dirty {
             let heights: Vec<f64> = state
                 .grid
@@ -437,10 +469,12 @@ impl DirtboxApp {
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, label) in [
                 (Tab::View, "View"),
                 (Tab::Life, "Life"),
                 (Tab::Planet, "Planet"),
+                (Tab::Geology, "Geology"),
                 (Tab::Terraform, "Terraform"),
                 (Tab::Settings, "Settings"),
             ] {
@@ -469,6 +503,7 @@ impl DirtboxApp {
                 }
             }
             Tab::Planet => self.planet_tab(ui),
+            Tab::Geology => self.geology_tab(ui),
             Tab::Terraform => self.terraform_tab(ui),
             Tab::Settings => self.settings_tab(ui),
         });
@@ -1161,13 +1196,6 @@ impl DirtboxApp {
             .weak()
             .small(),
         );
-        ui.add_space(8.0);
-        section(ui, "Geology");
-        let params = &mut l.world.state_mut().climate.params;
-        ui.checkbox(&mut params.carbon_cycle, "Carbon–silicate cycle").on_hover_text(
-            "Volcanoes add CO₂; rain and warmth weather rock and remove it. Over geological time this \
-             acts as a thermostat. Off by default because it slowly changes the atmosphere you set.",
-        );
     }
 
     fn terraform_tab(&mut self, ui: &mut egui::Ui) {
@@ -1514,8 +1542,16 @@ impl DirtboxApp {
             callback: Arc::new(callback),
         });
 
-        if self.wind_arrows || self.overlay == Overlay::Wind {
-            draw_wind_arrows(ui, rect, &view_proj, self.camera.eye(), state);
+        let eye = self.camera.eye();
+        if self.overlay == Overlay::Plates {
+            draw_arrows(ui, rect, &view_proj, eye, &state.grid, |c| {
+                geology::plate_velocity(state, c)
+            });
+        } else if self.wind_arrows || self.overlay == Overlay::Wind {
+            // A 12 m/s wind makes a full arrow.
+            draw_arrows(ui, rect, &view_proj, eye, &state.grid, |c| {
+                state.climate.wind[c as usize] * (1.0 / 12.0)
+            });
         }
 
         let painter = ui.painter();
@@ -1561,7 +1597,21 @@ impl DirtboxApp {
         let painter = ui.painter();
         let (text, progress) = match &self.pending {
             Some(p) => (
-                format!("Creating {}… settling the climate", p.recipe.preset.name()),
+                match &p.work {
+                    Work::Create(r) => format!(
+                        "Creating {}… {}",
+                        r.preset.name(),
+                        // Most of the time goes to the plates.
+                        if r.tectonic && p.progress() < 0.7 {
+                            "moving its plates"
+                        } else {
+                            "settling the climate"
+                        }
+                    ),
+                    Work::Jump(myr) => {
+                        format!("Moving {myr:.0} million years ahead…")
+                    }
+                },
                 p.progress(),
             ),
             None => ("No world. Use “New world…” to make one.".to_string(), 0.0),
@@ -1602,12 +1652,37 @@ impl DirtboxApp {
                         .width(240.0)
                         .show_ui(ui, |ui| {
                             for p in Preset::ALL {
-                                ui.selectable_value(&mut r.preset, p, p.name()).on_hover_text(p.description());
+                                let chosen = r.preset == p;
+                                if ui
+                                    .selectable_label(chosen, p.name())
+                                    .on_hover_text(p.description())
+                                    .clicked()
+                                {
+                                    r.choose(p);
+                                }
                             }
                         });
                     ui.end_row();
                     ui.label("");
                     ui.add(egui::Label::new(RichText::new(r.preset.description()).weak().small()).wrap());
+                    ui.end_row();
+                    ui.label("Landscape");
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut r.tectonic, true, "Plate tectonics")
+                                .on_hover_text("Plates drift, collide and tear for the time below, then go on moving as the world runs.");
+                            ui.radio_value(&mut r.tectonic, false, "Random")
+                                .on_hover_text("Random noise that never moves. Quick to make.");
+                        });
+                        if r.tectonic {
+                            ui.add(
+                                egui::Slider::new(&mut r.history, 50.0..=1_000.0)
+                                    .suffix(" Myr of history")
+                                    .step_by(10.0),
+                            )
+                            .on_hover_text("A longer history mixes the starting continents more, and takes longer to make.");
+                        }
+                    });
                     ui.end_row();
                     ui.label("Terrain seed");
                     ui.horizontal(|ui| {
@@ -1828,8 +1903,13 @@ impl eframe::App for DirtboxApp {
         if let Some(p) = &self.pending {
             match p.poll() {
                 Some(Ok(world)) => {
+                    let jumped = matches!(p.work, Work::Jump(_));
                     self.pending = None;
-                    self.install(world);
+                    if jumped {
+                        self.resume(world);
+                    } else {
+                        self.install(world);
+                    }
                 }
                 Some(Err(e)) => {
                     self.pending = None;
@@ -1844,7 +1924,7 @@ impl eframe::App for DirtboxApp {
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::left("side")
             .resizable(false)
-            .exact_size(320.0)
+            .exact_size(330.0)
             .show(ui, |ui| {
                 if let Some(e) = &self.error {
                     ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
@@ -1958,11 +2038,15 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                     );
                 }
             }
+            geology::crust_rows(ui, state, cell);
             if t.vents[i] > 0.0 {
                 row(
                     ui,
                     "Hydrothermal vents",
-                    format!("{:.0}% strength", t.vents[i] * 100.0),
+                    format!(
+                        "{}× a strong field",
+                        overlay::significant(t.vents[i] as f32)
+                    ),
                 );
             }
             let life = &state.life;
@@ -2151,14 +2235,15 @@ fn strain_details(g: &dirtbox_chemistry::Genome, parent: Option<u64>, born_year:
     )
 }
 
-fn draw_wind_arrows(
+/// Draws a field of arrows on the globe. A length of 1 makes a full arrow.
+fn draw_arrows(
     ui: &egui::Ui,
     rect: egui::Rect,
     view_proj: &Mat4,
     eye: V3,
-    state: &dirtbox_sim::WorldState,
+    grid: &GeodesicGrid,
+    field: impl Fn(CellId) -> Vec3,
 ) {
-    let grid = &state.grid;
     let eye_len = (eye.0 * eye.0 + eye.1 * eye.1 + eye.2 * eye.2).sqrt();
     let eye_dir = Vec3::new(
         (eye.0 / eye_len) as f64,
@@ -2191,12 +2276,12 @@ fn draw_wind_arrows(
         if p.dot(eye_dir) < horizon + 0.05 {
             continue;
         }
-        let w = state.climate.wind[c as usize];
-        if w.length() < 0.3 {
+        let w = field(c);
+        if w.length() < 0.025 {
             continue;
         }
         let lift = 1.002;
-        let end = (p + w * (spacing * step as f64 * 0.8 / 12.0)).normalized();
+        let end = (p + w * (spacing * step as f64 * 0.8)).normalized();
         let (Some(a), Some(b)) = (project(p * lift), project(end * lift)) else {
             continue;
         };

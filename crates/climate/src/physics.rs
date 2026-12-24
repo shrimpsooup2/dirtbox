@@ -1,6 +1,6 @@
 //! Thermodynamic and radiative relations used by the column physics.
 
-use dirtbox_core::consts::{BAR, FREEZING_FRESH, STEFAN_BOLTZMANN};
+use dirtbox_core::consts::{BAR, EARTH_GRAVITY, FREEZING_FRESH, STEFAN_BOLTZMANN};
 use dirtbox_planet::Atmosphere;
 
 /// Saturation vapour pressure over water or ice, Pa (Tetens formula).
@@ -10,6 +10,16 @@ pub fn saturation_vapour_pressure(t: f64) -> f64 {
         611.0 * (17.27 * c / (t - 35.86)).exp()
     } else {
         611.0 * (21.875 * c / (t - 7.66)).exp()
+    }
+}
+
+/// Relative growth of the saturation vapour pressure per kelvin, K⁻¹ (about
+/// 6.5% at 288 K): how fast evaporation picks up as a surface warms.
+pub fn saturation_growth(t: f64) -> f64 {
+    if t >= FREEZING_FRESH {
+        17.27 * (FREEZING_FRESH - 35.86) / (t - 35.86).powi(2)
+    } else {
+        21.875 * (FREEZING_FRESH - 7.66) / (t - 7.66).powi(2)
     }
 }
 
@@ -46,14 +56,51 @@ pub fn optical_depth(atm: &Atmosphere, column_water: f64, cloud_fraction: f64) -
     co2 + ch4 + h2o + cloud
 }
 
-/// Outgoing longwave radiation for surface temperature `t` and optical depth `tau`.
-pub fn outgoing_longwave(t: f64, tau: f64) -> f64 {
-    STEFAN_BOLTZMANN * t.powi(4) / (1.0 + 0.75 * tau)
+/// Outgoing longwave radiation of a column, W m⁻².
+#[derive(Clone, Copy, Debug)]
+pub struct Longwave {
+    /// Heat sent to space.
+    pub flux: f64,
+    /// Its growth per kelvin of surface warming, W m⁻² K⁻¹.
+    pub slope: f64,
 }
 
-/// d(OLR)/dT, for the implicit solve.
-pub fn outgoing_longwave_derivative(t: f64, tau: f64) -> f64 {
-    4.0 * STEFAN_BOLTZMANN * t.powi(3) / (1.0 + 0.75 * tau)
+/// Heat a column sends to space with its surface at `t` K, for gray optical
+/// depth `tau` and `column_water` kg m⁻² of vapour.
+///
+/// Part of a surface's glow escapes through the infrared window that water
+/// vapour leaves open near 10 µm. Vapour in quantity closes it (its continuum
+/// absorbs with the square of the amount). Space then sees only the top of
+/// the steam, and saturation fixes the temperature there however hot the
+/// ground gets. That is the runaway greenhouse limit (Simpson 1927; Nakajima
+/// et al. 1992): a planet that takes in more than [`steam_glow`] cannot
+/// balance until its seas are gone.
+pub fn outgoing_longwave(t: f64, tau: f64, column_water: f64, gravity: f64) -> Longwave {
+    let flux = STEFAN_BOLTZMANN * t.powi(4) / (1.0 + 0.75 * tau);
+    let slope = 4.0 * flux / t;
+    let steam = steam_glow(gravity);
+    if flux <= steam {
+        return Longwave { flux, slope };
+    }
+    let window = (-(column_water / WINDOW_WATER).powi(2)).exp();
+    Longwave {
+        flux: steam + (flux - steam) * window,
+        slope: slope * window,
+    }
+}
+
+/// Vapour that closes the infrared window to 1/e, kg m⁻².
+const WINDOW_WATER: f64 = 70.0;
+
+/// The most heat a steamy sky can send to space, W m⁻²: ~282 on Earth
+/// (Goldblatt et al. 2013). Steam turns opaque under a fixed mass of vapour,
+/// whose pressure grows with gravity, so heavier worlds glow a little more.
+pub fn steam_glow(gravity: f64) -> f64 {
+    // Vapour pressure at the glowing level, Pa, and the temperature at which
+    // air is saturated at it (Tetens over ice, solved for T).
+    let x = (315.0 * gravity / EARTH_GRAVITY / 611.0).ln() / 21.875;
+    let t = (FREEZING_FRESH - 7.66 * x) / (1.0 - x);
+    STEFAN_BOLTZMANN * t.powi(4)
 }
 
 /// Clear-sky scattering albedo of the air itself (Rayleigh), growing with pressure.
@@ -74,6 +121,18 @@ mod tests {
     }
 
     #[test]
+    fn saturation_growth_is_the_slope_of_the_vapour_pressure() {
+        for t in [250.0, 288.0, 310.0] {
+            let (a, b) = (
+                saturation_vapour_pressure(t - 0.01),
+                saturation_vapour_pressure(t + 0.01),
+            );
+            let slope = (b / a).ln() / 0.02;
+            assert!((saturation_growth(t) / slope - 1.0).abs() < 1e-3, "{t}");
+        }
+    }
+
+    #[test]
     fn clausius_clapeyron_about_seven_percent_per_kelvin() {
         let r = saturated_column_water(289.0, 9.81) / saturated_column_water(288.0, 9.81);
         assert!((1.06..1.075).contains(&r), "{r}");
@@ -88,6 +147,24 @@ mod tests {
         let absorbed: f64 = 1361.0 / 4.0 * 0.70;
         let t = (absorbed * (1.0 + 0.75 * tau) / STEFAN_BOLTZMANN).powf(0.25);
         assert!((t - 288.0).abs() < 3.0, "{t}");
+    }
+
+    #[test]
+    fn a_steamy_sky_cannot_shed_more_than_its_limit() {
+        let glow = steam_glow(EARTH_GRAVITY);
+        assert!((275.0..290.0).contains(&glow), "{glow}");
+        assert!(steam_glow(2.0 * EARTH_GRAVITY) > glow);
+        let atm = Preset::EarthModern.params().atmosphere;
+        let sky = |t: f64, humidity: f64| {
+            let w = humidity * saturated_column_water(t, EARTH_GRAVITY);
+            outgoing_longwave(t, optical_depth(&atm, w, 0.6), w, EARTH_GRAVITY).flux
+        };
+        // Today's range grows by ~2 W m⁻² per kelvin (Koll & Cronin 2018).
+        let slope = (sky(298.0, 0.7) - sky(278.0, 0.7)) / 20.0;
+        assert!((1.6..2.6).contains(&slope), "{slope}");
+        // Hot, humid air is at the limit; hot, dry air shines past it.
+        assert!((sky(345.0, 0.7) - glow).abs() < 5.0);
+        assert!(sky(320.0, 0.1) > glow + 50.0);
     }
 
     #[test]

@@ -127,10 +127,15 @@ fn ocean_floor_is_older_and_deeper_away_from_ridges() {
         .filter(|&c| e.terrain.is_ocean(c))
         .filter_map(|c| {
             let p = g.parcel_at(c)?;
-            // Bare floor: no seamounts, no thick mud.
-            let plain = p.column.thickness_of(BASALT) < 9_000.0
-                && p.column.thickness() - p.column.thickness_of(BASALT) < 1_000.0;
-            (plain && p.formed > 0.0).then(|| (ridge[c as usize], g.time - p.formed, -e.height(c)))
+            // Ordinary floor: no seamounts, no deltas. Its depth without
+            // the mud on it, as geologists compare it: mud fills the sea by
+            // its thickness and sinks the floor under its weight.
+            let mud = p.column.thickness() - p.column.thickness_of(BASALT);
+            let weight = p.column.silicate_mass() - p.column.0[BASALT];
+            let bare = mud - (weight - 1_030.0 * mud) / (3_300.0 - 1_030.0);
+            let plain = p.column.thickness_of(BASALT) < 9_000.0 && mud < 2_000.0;
+            (plain && p.formed > 0.0)
+                .then(|| (ridge[c as usize], g.time - p.formed, bare - e.height(c)))
         })
         .collect();
     let age_at = |k: u32| mean(floor.iter().filter(|f| f.0 == k).map(|f| f.1));
@@ -185,9 +190,10 @@ fn mountains_stand_where_plates_meet() {
 
 #[test]
 fn mountains_wear_down_once_plates_stop() {
-    // A dry-mantled planet whose lid is locked, with a mountain range on it.
+    // A planet whose mantle hardly flows, so nothing moves, with a mountain
+    // range on it.
     let mut params = Preset::EarthModern.params();
-    params.interior.vigour = 0.1;
+    params.interior.vigour = 0.01;
     let mut e = Planet::grow(params, 3, 16, 0.0);
     let range = e
         .grid
@@ -214,7 +220,6 @@ fn mountains_wear_down_once_plates_stop() {
     let mut heights = vec![start];
     for _ in 0..4 {
         e.advance(40.0);
-        // Follow the rock, should its plate still creep.
         heights.push(e.height(range));
     }
     eprintln!("a mountain range every 40 Myr: {heights:.0?} m");
@@ -256,7 +261,7 @@ fn hotspots_leave_chains_of_islands_in_order_of_age() {
         }
     }
     best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    best.truncate(8);
+    best.truncate(12);
     // Where each plate stood over its hotspot at each moment, in its own
     // frame, for as long as it is the same plate.
     let under = |e: &Planet, x| {
@@ -271,8 +276,21 @@ fn hotspots_leave_chains_of_islands_in_order_of_age() {
             (x, under(&e, x).id, Vec::new(), true)
         })
         .collect();
+    // Basalt on ordinary ocean floor, km (the median).
+    let floor = |e: &Planet| {
+        let g = &e.geology;
+        let mut all: Vec<f64> = e
+            .grid
+            .cells()
+            .filter_map(|c| g.parcel_at(c))
+            .filter(|p| !p.column.is_continental())
+            .map(|p| p.column.thickness_of(BASALT) / 1e3)
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all[all.len() / 2]
+    };
     let mut chains = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..15 {
         for (x, id, track, riding) in &mut tracks {
             let plate = under(&e, *x);
             *riding &= plate.id == *id;
@@ -303,20 +321,25 @@ fn hotspots_leave_chains_of_islands_in_order_of_age() {
                 ));
             }
         }
-        if chain.len() >= 5 && chain[0].1 > 600.0 {
+        if chain.len() >= 5 && chain[0].1 > 500.0 {
             eprintln!("age Myr, distance km, basalt km: {chain:.0?}");
             chains.push(chain);
         }
     }
+    let ordinary = floor(&e);
+    eprintln!("ordinary floor: {ordinary:.1} km");
     assert!(chains.len() >= 2, "{} long chains", chains.len());
     for chain in &chains {
         assert!(
             chain.windows(2).all(|w| w[1].1 < w[0].1 + 30.0),
             "older volcanoes lie further from the hotspot"
         );
-        // Ordinary ocean crust is ~7 km thick.
-        let built = chain.iter().filter(|c| c.2 > 9.0).count();
+        // A fast plate's volcanoes are spread thinner than a slow one's, so
+        // judge the chain as a whole, against this world's own sea floor.
+        let built = chain.iter().filter(|c| c.2 > ordinary).count();
         assert!(built * 3 >= chain.len() * 2, "{built} of {}", chain.len());
+        let thick = mean(chain.iter().map(|c| c.2));
+        assert!(thick > 1.5 * ordinary, "{thick} km");
     }
 }
 

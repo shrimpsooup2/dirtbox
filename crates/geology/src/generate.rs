@@ -27,6 +27,23 @@ pub struct GenerateOptions {
     pub plates: u32,
 }
 
+impl GenerateOptions {
+    /// A history long enough to forget the starting landscape: as long as
+    /// the planet takes to give off the heat Earth gives off in 400 Myr. The
+    /// hot young Earth turned its crust over several times faster.
+    pub fn for_planet(planet: &PlanetParams) -> Self {
+        let water = planet.terrain.ocean_fraction * 3_700.0;
+        let physics = crate::Physics::new(planet, water);
+        let mantle = crate::Mantle::new(&GeodesicGrid::new(1), planet, &physics);
+        let usual = Self::default();
+        let pace = physics.relative_viscosity(mantle.temperature).cbrt();
+        Self {
+            history: (usual.history * pace / 10.0).round() * 10.0,
+            ..usual
+        }
+    }
+}
+
 impl Default for GenerateOptions {
     fn default() -> Self {
         Self {
@@ -38,8 +55,8 @@ impl Default for GenerateOptions {
 
 impl Geology {
     /// Grows a world: scattered old continents on a cooling mantle, then
-    /// `options.history` Myr of plate tectonics and erosion. At the end the
-    /// planet gets the water that covers the requested share of it.
+    /// `options.history` Myr of plate tectonics and erosion. Near the end
+    /// the planet gets the water that covers the requested share of it.
     ///
     /// Plates and mountain belts are far wider than a cell of a fine grid,
     /// so most of the history runs on a coarser one, and only the last part,
@@ -53,24 +70,24 @@ impl Geology {
         progress: &mut dyn FnMut(f64),
     ) -> (Geology, Terrain) {
         let ocean = planet.terrain.ocean_fraction;
-        let fine = grid.subdivision() as f64 / COARSE as f64;
-        let mut geology;
-        let mut terrain;
-        if fine > 1.0 {
-            let last = (0.1 * options.history).min(40.0) / fine;
-            let coarse = GeodesicGrid::new(COARSE);
-            geology = Geology::start(&coarse, planet, seed, options);
-            geology.quakes_logged = false;
-            geology.pass_time(&coarse, planet, options.history - last, &mut |f| {
-                progress(0.6 * f)
-            });
-            geology = geology.refined(&coarse, grid);
-            terrain = geology.pass_time(grid, planet, last, &mut |f| progress(0.6 + 0.4 * f));
-        } else {
-            geology = Geology::start(grid, planet, seed, options);
-            geology.quakes_logged = false;
-            terrain = geology.pass_time(grid, planet, options.history, progress);
+        let fine = (grid.subdivision() as f64 / COARSE as f64).max(1.0);
+        // The last stretch runs with the final amount of water, so that
+        // rivers have worked on the coasts the world will have.
+        let last = (0.1 * options.history).min(40.0) / fine;
+        let early = options.history - last;
+        let coarse = (fine > 1.0).then(|| GeodesicGrid::new(COARSE));
+        let first = coarse.as_ref().unwrap_or(grid);
+        let mut geology = Geology::start(first, planet, seed, options);
+        geology.quakes_logged = false;
+        let share = if fine > 1.0 { 0.6 } else { 0.9 };
+        let mut terrain = geology.pass_time(first, planet, early, &mut |f| progress(share * f));
+        geology.fill_ocean(first, planet, &mut terrain, ocean);
+        if let Some(coarse) = &coarse {
+            geology = geology.refined(coarse, grid);
         }
+        let mut terrain = geology.pass_time(grid, planet, last, &mut |f| {
+            progress(share + (1.0 - share) * f)
+        });
         geology.fill_ocean(grid, planet, &mut terrain, ocean);
         geology.quakes_logged = true;
         (geology, terrain)
@@ -284,8 +301,14 @@ impl Geology {
             })
             .collect();
         g.lay_out(grid, &columns, GenerateOptions::default().plates);
+        g.hang_slabs(grid);
+        g.mantle.deep.refresh_flow(grid, &g.physics, t);
         g.refresh_heights(grid);
         g.water = g.water_for(grid, g.sea);
+        // The landscape's vents stay until the plates have moved.
+        for (v, vent) in g.map.volcanism.iter_mut().zip(&terrain.vents) {
+            *v = vent * crate::VENT_MAGMA;
+        }
         g.solve_motion(grid);
         g
     }

@@ -1,5 +1,6 @@
-//! Builds new worlds on a background thread (terrain generation plus a few
-//! years of climate spin-up), reporting progress to the UI.
+//! Slow work on a background thread, reporting progress to the UI: building
+//! new worlds (a tectonic history plus a few years of climate) and jumping
+//! ahead in deep time.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,8 +8,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui;
 
+use dirtbox_geology::GenerateOptions;
 use dirtbox_planet::Preset;
-use dirtbox_sim::{World, WorldConfig};
+use dirtbox_sim::{Landscape, World, WorldConfig};
 
 /// What the player chose in the New World dialog.
 #[derive(Clone, Debug)]
@@ -20,54 +22,101 @@ pub struct WorldRecipe {
     pub spin_up_years: u32,
     /// Start with base bacteria at the vents.
     pub with_life: bool,
+    /// Grow the landscape by plate tectonics; otherwise it is noise.
+    pub tectonic: bool,
+    /// Tectonic history before the world appears, Myr.
+    pub history: f64,
 }
 
 impl Default for WorldRecipe {
     fn default() -> Self {
+        let preset = Preset::EarlyEarth;
         Self {
-            preset: Preset::EarlyEarth,
+            preset,
             seed: 1,
             subdivision: 32,
             spin_up_years: 6,
             with_life: true,
+            tectonic: true,
+            history: GenerateOptions::for_planet(&preset.params()).history,
         }
     }
 }
 
 impl WorldRecipe {
+    /// Starts from another preset, with the history its planet needs.
+    pub fn choose(&mut self, preset: Preset) {
+        self.preset = preset;
+        self.history = GenerateOptions::for_planet(&preset.params()).history;
+    }
+
     pub fn config(&self) -> WorldConfig {
         WorldConfig {
             seed: self.seed,
             grid_subdivision: self.subdivision,
             seed_life: self.with_life,
+            landscape: if self.tectonic {
+                Landscape::Tectonic(GenerateOptions {
+                    history: self.history,
+                    ..Default::default()
+                })
+            } else {
+                Landscape::Noise
+            },
             ..WorldConfig::from_preset(self.preset)
         }
     }
 }
 
+/// What a background thread is doing.
+#[derive(Clone, Debug)]
+pub enum Work {
+    Create(WorldRecipe),
+    /// Jump ahead this many Myr.
+    Jump(f64),
+}
+
 pub struct PendingWorld {
-    pub recipe: WorldRecipe,
+    pub work: Work,
     progress: Arc<AtomicU64>,
     result: Receiver<Result<World, String>>,
 }
 
 impl PendingWorld {
     pub fn start(recipe: WorldRecipe, repaint: egui::Context) -> Self {
-        let progress = Arc::new(AtomicU64::new(0f64.to_bits()));
-        let (tx, rx) = channel();
         let config = recipe.config();
         let years = recipe.spin_up_years as f64;
+        Self::spawn(Work::Create(recipe), repaint, move |report| {
+            World::with_spin_up(config, years, report)
+        })
+    }
+
+    /// Takes the world `myr` million years ahead.
+    pub fn jump(mut world: World, myr: f64, repaint: egui::Context) -> Self {
+        Self::spawn(Work::Jump(myr), repaint, move |report| {
+            world.jump_geology(myr, report);
+            Ok(world)
+        })
+    }
+
+    fn spawn(
+        work: Work,
+        repaint: egui::Context,
+        run: impl FnOnce(&mut dyn FnMut(f64)) -> Result<World, String> + Send + 'static,
+    ) -> Self {
+        let progress = Arc::new(AtomicU64::new(0f64.to_bits()));
+        let (tx, rx) = channel();
         let p = progress.clone();
         std::thread::spawn(move || {
             let mut report = |f: f64| {
                 p.store(f.to_bits(), Ordering::Relaxed);
                 repaint.request_repaint();
             };
-            let _ = tx.send(World::with_spin_up(config, years, &mut report));
+            let _ = tx.send(run(&mut report));
             repaint.request_repaint();
         });
         Self {
-            recipe,
+            work,
             progress,
             result: rx,
         }

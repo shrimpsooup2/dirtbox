@@ -56,15 +56,16 @@ impl Default for WorldConfig {
 
 impl WorldConfig {
     pub fn from_preset(preset: Preset) -> Self {
+        let planet = preset.params();
         Self {
             seed: 0,
             time: TimeModel::default(),
-            planet: preset.params(),
+            landscape: Landscape::Tectonic(GenerateOptions::for_planet(&planet)),
+            planet,
             start_frozen: preset.starts_frozen(),
             climate: ClimateParams::default(),
             run_climate: true,
             grid_subdivision: 32, // 10,242 cells, ~240 km apart on Earth
-            landscape: Landscape::default(),
             evolution: EvolutionSettings::default(),
             run_life: true,
             seed_life: true,
@@ -175,6 +176,7 @@ impl WorldState {
             h.write_f64(self.terrain.elevation[i]);
             h.write_f64(self.climate.temperature[i]);
             h.write_f64(self.climate.vapour[i]);
+            h.write_f64(self.climate.aloft[i]);
             h.write_f64(self.climate.sea_ice[i]);
             h.write_f64(self.climate.snow[i]);
         }

@@ -508,6 +508,7 @@ dependencies = [
  "dirtbox-chemistry",
  "dirtbox-climate",
  "dirtbox-core",
+ "dirtbox-geology",
  "dirtbox-grid",
  "dirtbox-hw",
  "dirtbox-organism",

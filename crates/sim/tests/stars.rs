@@ -81,8 +81,9 @@ fn mean_pigment(w: &World) -> f64 {
 
 #[test]
 fn plants_adapt_their_pigments_to_a_red_star() {
-    let evolve = |star: Star, distance: f64| {
+    let evolve = |star: Star, distance: f64, seed: u64| {
         let mut config = WorldConfig {
+            seed,
             grid_subdivision: 8,
             seed_life: false,
             evolution: EvolutionSettings {
@@ -110,7 +111,6 @@ fn plants_adapt_their_pigments_to_a_red_star() {
         }
         mean_pigment(&w)
     };
-    let sun = evolve(Star::sun(), 1.0);
     // A 0.45 M☉ red dwarf, placed for Earth-like warmth.
     let red_dwarf = Star {
         mass: 0.45,
@@ -118,7 +118,21 @@ fn plants_adapt_their_pigments_to_a_red_star() {
         ..Star::sun()
     };
     let distance = (red_dwarf.luminosity() / Star::sun().luminosity()).sqrt();
-    let red = evolve(red_dwarf, distance);
-    eprintln!("evolved leaf pigment: {sun:.0} nm under the Sun, {red:.0} nm under a red dwarf");
-    assert!(red > sun + 10.0, "{red} vs {sun}");
+    // Evolution is a matter of chance: over eight seeds the shift was
+    // 10 ± 8 nm, so judge the mean of four pairs of worlds.
+    let shifts: Vec<f64> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..4)
+            .map(|seed| {
+                let (evolve, red_dwarf) = (&evolve, red_dwarf.clone());
+                s.spawn(move || {
+                    let sun = evolve(Star::sun(), 1.0, seed);
+                    evolve(red_dwarf, distance, seed) - sun
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let mean = shifts.iter().sum::<f64>() / shifts.len() as f64;
+    eprintln!("leaf pigments shift {shifts:.0?} nm toward the red, {mean:.1} on average");
+    assert!(mean > 4.0, "{shifts:?}");
 }

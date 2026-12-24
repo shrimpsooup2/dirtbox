@@ -213,6 +213,31 @@ fn a_dimmer_sun_triggers_runaway_glaciation() {
 }
 
 #[test]
+fn an_overheated_earth_cools_down_again() {
+    // Eocene Earth was ~14 °C warmer than today's and did not run away.
+    let mut run = Run::new(12, Preset::EarthModern.params(), None, false);
+    for t in run.climate.temperature.iter_mut() {
+        *t += 25.0;
+    }
+    let mut means = Vec::new();
+    for _ in 0..4 {
+        run.years(1.0);
+        let s = run.climate.summary(&run.grid, &run.terrain);
+        means.push(s.mean_temperature - 273.15);
+    }
+    let hottest = run
+        .climate
+        .temperature
+        .iter()
+        .fold(0.0f64, |a, &b| a.max(b))
+        - 273.15;
+    eprintln!("mean by year {means:.1?} °C, hottest cell {hottest:.1} °C");
+    assert!(means.windows(2).all(|w| w[1] < w[0]), "{means:?}");
+    assert!(means[3] < 25.0, "{means:?}");
+    assert!(hottest < 55.0, "{hottest}");
+}
+
+#[test]
 fn a_snowball_stays_frozen() {
     let mut run = Run::new(16, Preset::Snowball.params(), None, true);
     run.years(6.0);
