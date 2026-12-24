@@ -5,12 +5,12 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.10**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.11**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
 > (multicellularity and producers), 4 (motile bodies and metabolism) and G
 > (geology and plate tectonics) are done. Phase W (water) is under way: stages
-> W1, water in the landscape (§4.10.1), and W2, water chemistry (§4.10.2), are
-> done.
+> W1, water in the landscape (§4.10.1), W2, water chemistry (§4.10.2), and W3,
+> plants and water (§4.10.3), are done.
 
 ---
 
@@ -413,7 +413,7 @@ replay exactly.
   drifts. At real speeds that takes a very long time to matter; Phase 6 needs
   life to ride along.
 
-### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 and W2 built)
+### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 to W3 built)
 
 Water decides where life can be more often than anything else. The aim:
 - every store of water is real and conserved;
@@ -719,7 +719,7 @@ Order:
 |---|---|---|
 | **W1 Water in the landscape** ✓ (climate) | Sub-cell relief; two-layer soil and groundwater with lateral flow and springs; river storage and travel time; lakes with volume, spill and salt; wetland shares; glaciers with flow and calving (replacing the snow cap); permafrost; salt budgets; mixed surfaces in the energy balance; moons and tides | Water and salt conserved exactly. In a dry rain-shadow basin a salt lake or salt flat forms, while a wet one overflows fresh. Flat wet lowlands and tundra are rich in wetland. Glaciers advance in cold, wet mountains and retreat when warmed. Only rivers fed by groundwater flow in the dry season. Earth's reservoirs come out in the right proportions |
 | **W2 Water chemistry** ✓ (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
-| **W3 Plants and water** (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
+| **W3 Plants and water** ✓ (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
 | **W4 Animals and water** (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
 | **W5 Water on the living surface** (with Z and Phase 5) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
 
@@ -799,8 +799,9 @@ fed by groundwater keep ~60% of their mean flow at their lowest, others ~12%;
 the reservoirs come out in Earth's proportions.
 
 **Known limits**
-- **Floodplains** are left out: rivers never leave their banks. W3 needs them
-  for swamps. Together with streams too small for the map, they are why rivers
+- **Floodplains** are left out: rivers never leave their banks, so swamp
+  forests have only marshes to grow in. Together with streams too small for the
+  map, they are why rivers
   hold less than half of Earth's.
 - Freezing lakes and soil give off no heat.
 - **Inland seas are too big on some worlds.** Colliding plates cut off deep
@@ -867,7 +868,7 @@ Three flaws showed up on the way, each traced to its cause:
 
 | | Dirtbox | Earth |
 |---|---|---|
-| Methane from wetlands, Mt a year | 90–180 | ~150 |
+| Methane from wetlands, Mt a year | 140–400 at first, 30–70 after ten planet years | ~150 |
 | Methane in the air, ppm | 0.6–0.8 | 0.7 before industry |
 | Peat gathered, Gt C a plant year | 0.01–0.04 | ~0.05–0.1 |
 | Surface layer of warm lakes in their warmest weeks, m | 8–15 | 5–30 |
@@ -888,7 +889,9 @@ beside the code):
   respire and hunt make up two thirds to over 90% of microbial life on modern
   worlds. Making pathways share the cell strictly only took it from 88% to 84%
   on one world, and no new pathway evolved there in the 40 years that the
-  Phase 2 check allows, so the cause lies elsewhere.
+  Phase 2 check allows, so the cause lies elsewhere. It eats the fermenters that
+  methane-makers live on, so methane sinks over the years while food piles up in
+  the mud.
 - Nothing eats methane, and none forms from acetate. The two roughly cancel.
 - There is no pH and no denitrification.
 - Phosphorus never leaves the deep sea, so it creeps up by ~0.03% a year.
@@ -896,9 +899,122 @@ beside the code):
   So very deep tropical lakes mix once a year and keep some oxygen, where Lake
   Tanganyika's depths have none. They also use oxygen up several times faster
   than smaller lakes do.
-- The viewer's fast-forward damps the seasons, and with them the lakes' layers.
-- Litter doesn't fall into lakes, and plants don't yet live by whether their
-  roots stand in a marsh. Both are left to W3.
+- Litter didn't fall into lakes, and plants didn't live by whether their roots
+  stand in a marsh. Stage W3 added both.
+
+### 4.10.3 As built in stage W3
+
+The code is in `crates/organism`: `water.rs` (tension, pores and ways of
+photosynthesis), `places.rs` (where in a cell plants stand) and `growth.rs` (the
+plant year). `land.rs` in `crates/climate` holds the root layers. All of the new
+traits are genes with costs, and none of them names a biome.
+
+**Where plants stand**
+- A cell's plants live in one of four places: *open ground*, *marshes*, *shores*
+  (tidal flats and the rims of salt lakes) and *lake shallows*. Each has its own
+  light, nutrients and salt. When water rises or falls, plants, litter and carbon
+  move with it.
+- Litter that falls into lakes rots there and feeds the mud.
+
+**One pull for all water**
+- Leaves lift water by pulling on it. Dry soil, salt, height and friction add up
+  to one tension in MPa, and each plant has one that breaks its water columns
+  (Koch et al. 2004; Bartlett et al. 2012). Drought, salt and height are then
+  one problem, and tougher vessels answer all three at the price of dense wood.
+- Trees reach their limit a little above 100 m on Earth, less on heavy worlds
+  and dry ground. Nothing else caps height.
+
+**Roots by layer**
+- Roots thin out with depth (Jackson et al. 1996). Those in the topsoil catch
+  every shower and most nutrients. Deep ones reach the subsoil and the water
+  table, but need long roots that take up nothing themselves.
+- Cohorts share each layer's yearly inflow by the roots they have there, and
+  what one leaves over goes to the rest. The climate and the plants use the same
+  numbers, so plants never drink water that isn't there.
+
+**Pores**
+- Photosynthesis runs the common way (C3), concentrates CO₂ (C4), or takes it in
+  at night (CAM), or a mix. C4 pays in heat and thin CO₂ (Ehleringer et al. 1997),
+  and CAM needs fleshy tissue to store its acid (Nobel 1991).
+- Leaves that half close their pores lose half their water but only a third of
+  their carbon, because CO₂ inside them falls and more flows in (Farquhar et al.
+  1980). They also heat up in the sun, which takes some of that gain back.
+- Stored water carries plants through dry months. It costs tissue to hold it,
+  sugar to keep that alive, wood to carry it, and softer cells that can't pull
+  hard.
+
+**Wet and salty ground**
+- Soaked ground has no air. Roots without air channels rot; channels take up
+  room where the ground is dry.
+- Plants can only grow where the salt is below what they bear. Roots that keep
+  salt out let water and nutrients in more slowly.
+- Floating seeds ride rivers and coasts to where the water leaves them.
+
+**Eight older flaws came to light, each traced to its cause:**
+- *Forests turned to scrub overnight.* Merging averaged thousands of seedlings
+  into the grown trees. The larger party now keeps its size.
+- *Cacti and grass overran wet land.* Cheap leaves lasted over a year. Leaves
+  built for one season now last half a year, so where it never ends they are
+  replaced twice, and evergreens win (Chabot & Hicks 1982).
+- *Whoever got tall first kept a cell.* The shade of a sward was spread evenly, so
+  no seedling ever stood in a gap. Crowns now fill open sky before they grow
+  under others (Strigul et al. 2008), and widen where there is room.
+- *Young plants starved.* They spent all their sugar on leaves and kept none to
+  replace them.
+- *Shores stayed bare.* Salt was charged three times over.
+- *Soils started with a third of the nitrogen* that roots can reach on Earth.
+- *Monsoons failed at high speed.* Fast-forward ran one day of weather in every
+  five, so land never warmed enough in summer to draw the rains in: one cell got
+  2 mm a year instead of 970. The weather now runs every day at any speed. A run
+  with life takes about a third longer.
+- *Greening the land halved the CO₂.* The sea held no carbon that could make up
+  for it. It does now (§5.1).
+
+*These numbers come from modern Earth sown with every kind, after 200 plant years:*
+
+| | Dirtbox | Earth |
+|---|---|---|
+| Carbon in land plants, Gt | 480 | ~450 |
+| Land plants' growth, Gt C a plant year | 42 | ~56 |
+| Leaves in warm forests, m² per m² | 5–6 | 5–6 |
+| Tallest canopy, m | 35 | 30–50 in most tall forests, 115 at most |
+| Rain at which trees take over from grass, mm | 300–450 | ~650 without fire (Sankaran et al. 2005) |
+| CO₂ after the land has greened, ppm | 240 | 280 |
+
+**Exit checks**, all tested (`crates/sim/tests/phase_w3_exit.rs` and unit tests
+beside the code):
+- Between desert and rainforest, trees and grass share cells, and the trees keep
+  twice the share of their roots below the topsoil (66% against 33%). Only 6 of 47
+  cells hold both in quantity: trees win where it is cool, and tropical grasses
+  where it is hot with a long dry season.
+- The tallest twentieth of the land stands 25 m high on 2,100 mm of rain at
+  21 °C, where all land gets 800 mm.
+- Sown only with grasses and a broadleaf tree that lack every water gene, a world
+  evolves its own marsh and shore plants within 700 plant years at ten times the
+  usual mutation rate. Air channels reach 0.57 in marshes against 0.12 on open
+  ground (on a scale to 1), and shore plants bear 12 g/kg of salt against 3.
+- Salt-bearing plants ring three of the four inland salt lakes of 130–260 g/kg,
+  on the part of the shore that they can bear.
+- Fleshy plants hold 7% of the leaves where 100–300 mm of rain fall and none above
+  900 mm. Land with less than 50 mm is bare.
+- Carbon, nitrogen and phosphorus are conserved, and runs replay bit for bit.
+
+**Known limits**
+- **No fire or browsers of saplings.** On Earth they keep trees out of much
+  savanna. Here water, light and cold do all the sorting, so forests start at
+  less rain and savannas are narrower.
+- **Trees of dry country are too leafy:** 3–4 m² per m² on 250–300 mm of rain,
+  where real woodland has about 1. More leaves behind narrower pores save water,
+  and what those leaves cost is probably set too low.
+- Fog, dew and rain caught on leaves are left out, so the tallest forests stand
+  shorter than coastal redwoods.
+- Rivers have no floodplains, so swamps are only as large as marshes.
+- Floating and submerged lake plants are possible, but lakes on noise worlds are
+  few and their shallows small, so almost nothing lives there yet.
+- Rain comes as monthly means to plants. Short pulses that favour shallow roots
+  in deserts are lost.
+- A new world has no plants, so growing them takes CO₂ from the air: 280 ppm
+  fall to about 240, though the sea gives most of it back (§5.1).
 
 ---
 
@@ -921,6 +1037,29 @@ Tracked pools: **C, N, P, H₂O, O₂, plus abiotic organics and chemical reduct
 - **Oxygen** comes only from oxygenic photosynthesis. It is toxic to anaerobes
   and it oxidises reduced iron and methane. A Great Oxidation Event can happen,
   or never happen.
+
+### 5.1 As built: carbon in the sea
+
+`crates/chemistry/src/carbonate.rs`. The seas are one well-mixed pool of carbon
+and of *alkalinity*, the charge of dissolved minerals that carbonate and borate
+balance.
+
+- **Chemistry.** How much CO₂ dissolves and how far it splits into bicarbonate and
+  carbonate follow temperature and salt (Weiss 1974; Lueker et al. 2000; Dickson
+  1990). The constants match the handbook at 25 °C.
+- **Trading with the air.** Air and sea move toward balance over 300 years, on the
+  geologic clock like other slow water. Ice shuts the sea in. A warmer sea gives
+  off CO₂, about 4% more in the air per degree.
+- **New worlds** start in balance with limestone, so seas under more CO₂ hold more
+  carbon and are more acid: pH 8.2 today, 6.4–7.1 under a tenth of a bar. Where
+  the player changes the air's CO₂, the sea level or the planet's size, the sea is
+  set to match.
+- **What it does.** Earth's sea comes out at 34,000 Gt C (38,000 in truth), with a
+  Revelle factor of 10. When forests take 300 Gt C, the air settles near 260 ppm
+  instead of 140. Volcanoes and weathering change the air as slowly as on Earth.
+- **Known limits.** Limestone on the sea floor doesn't yet dissolve or settle to
+  steady the sea's acidity over 10,000 years, except in jumps of geology. The
+  whole sea has one temperature, that of its open surface.
 
 ---
 
@@ -1195,6 +1334,10 @@ defence and reproduction. Seeds disperse by wind, gravity, animals or water.
   3–5), grass and shrubs the margins, deserts and ice stay bare. From 0.3 m
   herbs, height ceilings evolved to ~11 m where canopies are dense and ~2.5 m
   where they are sparse (the Phase 3 exit test).
+- **Changed by stage W3** (§4.10.3): places within a cell, roots by layer, pores,
+  leaf life, crowns that fill gaps, and how cohorts merge. Forests now stand
+  20–35 m tall, and a cell holds up to 10 cohorts on open ground and 6 in each
+  other place.
 - **Not yet:** on an Early Earth run of 200 planet years the microbes never
   evolved colonies on their own: the sunlit ocean is nutrient-limited, so a
   mat's light advantage buys little, and no predators evolved to make size
@@ -1678,7 +1821,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
-| **W. Water** (after G, before 5; W1 and W2 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
+| **W. Water** (after G, before 5; W1 to W3 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
@@ -1729,7 +1872,7 @@ negative pools), headless scenario tests, and benchmarks.
 | 9 | Viewer tech | eframe/egui + OpenGL 3.3 (§12.1) |
 | 10 | Terraforming | Moved forward into Phase 1: raise, lower, smooth and flatten brushes plus sea level, with the climate responding live (§4.8) |
 | 11 | Pace of the microbial era | Microbial ecology (growth, death, chemistry) runs in real planet time; microbial *mutation* runs on the geologic clock (1,000× by default). Each planet year stands for ~1,000 years of evolution, so innovations arrive in tens of planet years rather than millions (§6.5) |
-| 12 | Fast forward | Multi-day climate steps were unstable, so at high speed the climate integrates one day in every N (seasons are damped, annual means kept) while life still steps daily. The viewer says so when it is on |
+| 12 | Fast forward | Multi-day climate steps were unstable, so at high speed the climate integrates one day in every N (seasons are damped, annual means kept) while life still steps daily. The viewer says so when it is on. *Replaced by decision 31* |
 | 13 | Plant time-lapse | Plants live for decades, so producer demography runs on its own clock: each planet year stands for `time_lapse` plant years (default 20, player-adjustable), driven by the monthly climate of the last planet year. Litter rots on the same clock so the carbon cycle stays balanced |
 | 14 | Fix causes, not symptoms | Principle 9. Unrealistic results are traced to the missing mechanism (water cost of carbon, shade-leaf respiration, crown clumping, economic allocation) rather than capped |
 | 15 | Star systems and spectra | One primary plus an optional close or distant companion, stability by Holman & Wiegert. Light is a banded spectrum, and life's pigments are genes that evolve to it (§3.1) |
@@ -1745,3 +1888,8 @@ negative pools), headless scenario tests, and benchmarks.
 | 25 | Habitats inside cells | Lakes and marshes are layers of their own cell, with their own pools and strains, instead of whole cells or averages. A bog's mud can then be airless beside dry soil on the same grid |
 | 26 | Life starts by the air | Oxygen kills base bacteria, so worlds with oxygen in the air start with modern microbes. A world meant to start from scratch needs air without oxygen, like the Early Earth preset |
 | 27 | Drift decides mergers | Cells hold eight strains per habitat. When near twins have to merge, a draw by their numbers decides which genome stays, which keeps every gene's share right on average and lets rare mutants win |
+| 28 | One tension for drought, salt and height | Each could have had its own tolerance gene and penalty. One pull with one breaking point needs fewer numbers, and trade-offs such as tough mangroves and short desert trees follow from it |
+| 29 | Places inside cells for plants too | Marsh, shore and shallows hold their own cohorts, as they hold their own microbes. A mangrove fringe can then stand beside dry woodland in one cell 300 km wide |
+| 30 | Crowns fill the sky first | Seedlings live where they find light, so the mean light under a canopy is the wrong measure for them. The perfect-plasticity rule gets gaps and savannas right without tracking single trees |
+| 31 | Every day has its weather | Sampling one day in N was thought to keep yearly means, but it lost the monsoons, and the same world got other rains on a slower computer. With life running it saved only a quarter of the time, so it is gone |
+| 32 | The sea buffers CO₂ | Greening a bare Earth took CO₂ to 130 ppm. Rather than start with grown forests or hold CO₂ still, the sea got its real carbon chemistry |

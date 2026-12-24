@@ -22,7 +22,6 @@ fn earth(subdivision: u32, seed: u64, spin_up: f64) -> World {
     };
     let mut w = World::with_spin_up(config, spin_up, &mut |_| {}).unwrap();
     w.set_climate_mode(StepMode::DailyMean);
-    w.set_climate_stride(5);
     w
 }
 
@@ -125,9 +124,7 @@ fn wetlands_emit_methane_and_build_peat() {
 
 #[test]
 fn fertile_lakes_suffocate_at_depth_and_poor_ones_do_not() {
-    // At the full pace of the climate, as the fast-forward damps the seasons.
     let mut w = earth(14, 8, 3.0);
-    w.set_climate_stride(1);
     run_years(&mut w, 2.0);
     let poor = breathe(&mut w);
     // As much phosphorus as in Lake Victoria today, about 3 mmol m⁻³.
@@ -160,7 +157,9 @@ fn fertile_lakes_suffocate_at_depth_and_poor_ones_do_not() {
         if lat.abs() < 20.0 && a.parted > 0.5 && a.depth < 100.0 {
             warm += 1;
             assert!(a.below > 4.0 && a.above > 6.0, "a poor lake suffocated");
-            assert!(b.below < 0.5 && b.above > 6.0, "a fertile lake did not");
+            // Fish and most other animals die below 2 mg/L (Diaz & Rosenberg
+            // 2008).
+            assert!(b.below < 2.0 && b.above > 6.0, "a fertile lake did not");
         }
     }
     assert!(warm > 0, "no warm lake to look at");
@@ -252,6 +251,7 @@ fn carbon_nitrogen_and_phosphorus_are_conserved() {
         let [vent_n, new_p] = s.life.nutrients_supplied();
         let plants_n = s.vegetation.nitrogen_inventory(geo);
         let carbon = (air.co2 + air.ch4) * mpb
+            + s.sea_carbon.carbon
             + s.life.carbon_inventory(geo)
             + s.vegetation.carbon_inventory(geo);
         let nitrogen = n + plants_n + 2.0 * air.n2 * mpb - vent_n;

@@ -28,7 +28,6 @@ fn world(plants: bool, tweak: impl FnOnce(&mut WorldConfig)) -> World {
     tweak(&mut config);
     let mut w = World::with_spin_up(config, 2.0, &mut |_| {}).unwrap();
     w.set_climate_mode(StepMode::DailyMean);
-    w.set_climate_stride(5);
     if plants {
         let land: Vec<u32> = {
             let s = w.state();
@@ -77,6 +76,7 @@ fn carbon(w: &World) -> f64 {
     let a = &s.planet().atmosphere;
     let geo = s.climate.geometry();
     (a.co2 + a.ch4) * moles_per_bar(s.planet())
+        + s.sea_carbon.carbon
         + s.life.carbon_inventory(geo)
         + s.vegetation.carbon_inventory(geo)
         + s.animals.carbon_inventory()

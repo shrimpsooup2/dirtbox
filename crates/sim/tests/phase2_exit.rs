@@ -19,7 +19,6 @@ fn early_world(subdivision: u32, seed_life: bool, tweak: impl FnOnce(&mut WorldC
     tweak(&mut config);
     let mut w = World::with_spin_up(config, 1.0, &mut |_| {}).unwrap();
     w.set_climate_mode(StepMode::DailyMean);
-    w.set_climate_stride(5);
     w
 }
 
@@ -35,7 +34,7 @@ fn run_years(w: &mut World, years: f64) {
 fn total_carbon(w: &World) -> (f64, f64) {
     let s = w.state();
     let a = &s.planet().atmosphere;
-    let air = (a.co2 + a.ch4) * moles_per_bar(s.planet());
+    let air = (a.co2 + a.ch4) * moles_per_bar(s.planet()) + s.sea_carbon.carbon;
     (air, s.life.carbon_inventory(s.climate.geometry()))
 }
 

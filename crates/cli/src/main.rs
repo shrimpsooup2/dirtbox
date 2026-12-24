@@ -44,7 +44,6 @@ COMMANDS:
                    --years <y>          planet years to run (default 50)
                    --subdivision <n>    grid subdivision (default 16)
                    --seed <s>           world seed (default 1)
-                   --stride <d>         climate steps every d days (default 5)
                    --mutation <x>       point-mutation multiplier (default 1)
                    --structural <x>     structural-mutation multiplier (default 1)
                    --until <milestone>  stop at a milestone, e.g. oxygenic, 'oxygen in', phago
@@ -102,7 +101,6 @@ fn main() -> ExitCode {
                 "years",
                 "subdivision",
                 "seed",
-                "stride",
                 "mutation",
                 "structural",
                 "until",
@@ -431,7 +429,6 @@ fn life(o: Options) -> Result<(), String> {
         years: o.get("years")?.unwrap_or(50.0),
         subdivision: o.get("subdivision")?.unwrap_or(16),
         seed: o.get("seed")?.unwrap_or(1),
-        stride: o.get("stride")?.unwrap_or(5),
         mutation: o.get("mutation")?.unwrap_or(1.0),
         structural: o.get("structural")?.unwrap_or(1.0),
         until,

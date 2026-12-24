@@ -137,6 +137,52 @@ fn sum(n: usize, f: impl Fn(usize) -> f64 + Sync) -> f64 {
     partial.iter().sum()
 }
 
+/// Visits every cell once, lets `f` change the cell's entries of `fields`, and
+/// returns the two sums of what `f` gives back, added up like [`sum`].
+fn sweep<const N: usize>(
+    fields: [&mut [f64]; N],
+    f: impl Fn(usize, [&mut f64; N]) -> [f64; 2] + Sync,
+) -> [f64; 2] {
+    let n = fields[0].len();
+    let chunks = n.div_ceil(CHUNK);
+    let mut parts: Vec<[&mut [f64]; N]> = Vec::with_capacity(chunks);
+    let mut rest = fields;
+    for c in 0..chunks {
+        let length = CHUNK.min(n - c * CHUNK);
+        let mut tails = [const { None }; N];
+        let heads = {
+            let mut k = 0;
+            rest.map(|field| {
+                let (head, tail) = field.split_at_mut(length);
+                tails[k] = Some(tail);
+                k += 1;
+                head
+            })
+        };
+        parts.push(heads);
+        rest = tails.map(|t| t.expect("one tail per field"));
+    }
+    let visit = |(c, part): (usize, [&mut [f64]; N])| {
+        let mut entries = part.map(|chunk| chunk.iter_mut());
+        let mut sums = [0.0; 2];
+        for i in c * CHUNK..((c + 1) * CHUNK).min(n) {
+            let cell = entries
+                .each_mut()
+                .map(|field| field.next().expect("chunks are equally long"));
+            let [a, b] = f(i, cell);
+            sums[0] += a;
+            sums[1] += b;
+        }
+        sums
+    };
+    let partial: Vec<[f64; 2]> = if n >= PARALLEL_MIN {
+        parts.into_par_iter().enumerate().map(visit).collect()
+    } else {
+        parts.into_iter().enumerate().map(visit).collect()
+    };
+    [0, 1].map(|k| partial.iter().map(|sums| sums[k]).sum())
+}
+
 /// Solves one implicit diffusion step for a field `x` with per-cell capacity
 /// per area `capacity` and conductance `k` (per unit edge-length/distance
 /// ratio). The solve stops at a modest tolerance; whatever imbalance remains
@@ -144,7 +190,7 @@ fn sum(n: usize, f: impl Fn(usize) -> f64 + Sync) -> f64 {
 ///
 /// (C_i A_i/dt) x'_i + Σ_j K_ij (x'_i − x'_j) = (C_i A_i/dt) x_i
 pub fn diffuse_implicit(geo: &Geometry, x: &mut [f64], capacity: &[f64], k: f64, dt: f64) -> usize {
-    diffuse_implicit_limited(geo, x, capacity, &geo.conductance, k, dt, 1000)
+    diffuse_by(geo, x, capacity, &geo.conductance, k, dt, EXACT)
 }
 
 /// Mixes a column quantity `q` (per m²) between neighbours, where `open` is the
@@ -161,54 +207,68 @@ pub fn mix_columns(geo: &Geometry, q: &mut [f64], open: &[f64], k: &[f64], dt: f
         })
         .collect();
     let mut at_sea_level = collect(q.len(), |i| q[i] / open[i]);
-    diffuse_implicit_limited(geo, &mut at_sea_level, open, &conductance, 1.0, dt, 1000);
+    diffuse_by(geo, &mut at_sea_level, open, &conductance, 1.0, dt, EXACT);
     fill(q, |i| at_sea_level[i] * open[i]);
 }
 
-/// [`diffuse_implicit`] with its own conductance for each edge and a cap on
-/// solver iterations (conservation stays exact).
-pub fn diffuse_implicit_limited(
+/// How closely a solve must fit, relative to the field itself, where the field
+/// is a temperature or an amount of water.
+pub const EXACT: f64 = 1e-6;
+/// How closely it must fit where it only smears a field out.
+const SMEARED: f64 = 1e-3;
+/// Guard: more passes than a solve ever needs.
+const MOST_PASSES: usize = 1_000;
+
+/// [`diffuse_implicit`] with its own conductance for each edge, solved until
+/// the error is `tolerance` of the field (conservation stays exact).
+pub fn diffuse_by(
     geo: &Geometry,
     x: &mut [f64],
     capacity: &[f64],
     conductance: &[f64],
     k: f64,
     dt: f64,
-    max_iterations: usize,
+    tolerance: f64,
 ) -> usize {
     let n = x.len();
     let mass = collect(n, |i| capacity[i] * geo.area[i] / dt);
-    let diag = collect(n, |i| {
-        mass[i] + geo.edges(i).map(|e| k * conductance[e]).sum::<f64>()
-    });
+    let pull: Vec<f64> = conductance.iter().map(|c| k * c).collect();
+    let diag = collect(n, |i| mass[i] + pull[geo.edges(i)].iter().sum::<f64>());
     let apply = |v: &[f64], i: usize| {
-        let mut s = diag[i] * v[i];
-        for e in geo.edges(i) {
-            s -= k * conductance[e] * v[geo.neighbour[e]];
-        }
-        s
+        let edges = geo.edges(i);
+        pull[edges.clone()]
+            .iter()
+            .zip(&geo.neighbour[edges])
+            .fold(diag[i] * v[i], |s, (pull, &j)| s - pull * v[j])
     };
 
     let b = collect(n, |i| mass[i] * x[i]);
     let mut r = collect(n, |i| b[i] - apply(x, i));
     let mut p = collect(n, |i| r[i] / diag[i]);
     let mut rz = sum(n, |i| r[i] * r[i] / diag[i]);
-    let tolerance = 1e-6 * sum(n, |i| b[i] * b[i]).sqrt().max(1e-300);
+    let mut rr = sum(n, |i| r[i] * r[i]);
+    let tolerance = tolerance * sum(n, |i| b[i] * b[i]).sqrt().max(1e-300);
     let mut ap = vec![0.0; n];
     let mut iterations = 0;
-    while iterations < max_iterations && sum(n, |i| r[i] * r[i]).sqrt() > tolerance {
+    while iterations < MOST_PASSES && rr.sqrt() > tolerance {
         iterations += 1;
-        fill(&mut ap, |i| apply(&p, i));
-        let pap = sum(n, |i| p[i] * ap[i]);
+        // Each pass over the grid does all it can, since memory is the brake.
+        let [pap, _] = sweep([&mut ap], |i, [ap]| {
+            *ap = apply(&p, i);
+            [p[i] * *ap, 0.0]
+        });
         if pap <= 0.0 {
             break;
         }
         let alpha = rz / pap;
-        update(x, |i, v| v + alpha * p[i]);
-        update(&mut r, |i, v| v - alpha * ap[i]);
-        let rz_new = sum(n, |i| r[i] * r[i] / diag[i]);
+        let [rz_new, rr_new] = sweep([&mut *x, &mut r], |i, [x, r]| {
+            *x += alpha * p[i];
+            *r -= alpha * ap[i];
+            let square = *r * *r;
+            [square / diag[i], square]
+        });
         let beta = rz_new / rz;
-        rz = rz_new;
+        (rz, rr) = (rz_new, rr_new);
         update(&mut p, |i, v| r[i] / diag[i] + beta * v);
     }
     // Σ(Ax − b) equals the change in Σ mass·x; remove it with a uniform shift.
@@ -223,9 +283,15 @@ pub fn diffuse_implicit_limited(
 /// the result doesn't depend on grid resolution.
 pub fn smooth(geo: &Geometry, x: &mut [f64], length: f64) {
     let unit = vec![1.0; x.len()];
-    // An approximate smoothing is all that's needed; a few iterations get the
-    // shape right, and the final correction keeps the total exact.
-    diffuse_implicit_limited(geo, x, &unit, &geo.conductance, 1.0, length * length, 20);
+    diffuse_by(
+        geo,
+        x,
+        &unit,
+        &geo.conductance,
+        1.0,
+        length * length,
+        SMEARED,
+    );
 }
 
 /// [`smooth`] with its own length scale for each cell, m.
@@ -237,7 +303,7 @@ pub fn smooth_by(geo: &Geometry, x: &mut [f64], length: &[f64]) {
                 .map(move |e| geo.conductance[e] * length[i] * length[geo.neighbour[e]])
         })
         .collect();
-    diffuse_implicit_limited(geo, x, &unit, &conductance, 1.0, 1.0, 40);
+    diffuse_by(geo, x, &unit, &conductance, 1.0, 1.0, SMEARED);
 }
 
 /// Velocity normal to each edge (m s⁻¹, positive from the cell toward its

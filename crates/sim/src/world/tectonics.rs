@@ -1,7 +1,6 @@
 //! Geology in the world: the crust moves on the geologic clock, weathers
 //! under the simulated climate, and trades carbon with the air.
 
-use dirtbox_chemistry::biosphere::moles_per_bar;
 use dirtbox_geology::{Geology, Weather};
 
 use super::*;
@@ -171,7 +170,11 @@ impl WorldState {
         // and the climate runs again before the next.
         let new = (old * doublings.clamp(-3.0, 3.0).exp2()).min(50.0);
         self.planet.atmosphere.co2 = new;
-        self.book_rock_carbon((new - old).max(0.0), (old - new).max(0.0));
+        // The sea follows, and limestone with it.
+        let held = self.sea_carbon.carbon;
+        self.settle_sea_carbon();
+        let rise = new - old + (self.sea_carbon.carbon - held) / moles_per_bar(&self.planet);
+        self.book_rock_carbon(rise.max(0.0), (-rise).max(0.0));
     }
 }
 
@@ -305,6 +308,7 @@ impl World {
                 g.match_terrain(&s.grid, &s.planet, &mut s.terrain, ice);
             }
             s.ground_moved(&before);
+            s.settle_sea_carbon();
         }
         changed
     }
@@ -319,5 +323,6 @@ impl World {
             None => s.terrain.set_sea_level(&s.grid, level),
         }
         s.ground_moved(&before);
+        s.settle_sea_carbon();
     }
 }

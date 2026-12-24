@@ -9,6 +9,7 @@
 //! planet the player built.
 
 pub mod biosphere;
+pub mod carbonate;
 pub mod events;
 pub mod genome;
 pub mod habitat;
@@ -19,6 +20,7 @@ pub mod registry;
 pub use biosphere::{
     AtmosphereChange, Biosphere, Environment, LifeStats, moles_per_bar, uv_exposure,
 };
+pub use carbonate::{SeaCarbon, Seawater};
 pub use events::{LifeEvent, Milestone};
 pub use genome::{Genome, MODULE_COUNT, Module};
 pub use habitat::{HABITATS, Habitat, Shape};

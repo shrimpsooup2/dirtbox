@@ -21,7 +21,6 @@ fn earth(subdivision: u32, seed: u64) -> World {
     };
     let mut w = World::with_spin_up(config, 3.0, &mut |_| {}).unwrap();
     w.set_climate_mode(StepMode::DailyMean);
-    w.set_climate_stride(5);
     w
 }
 
@@ -113,9 +112,10 @@ fn every_kind_of_plant_finds_the_water_that_suits_it() {
             .collect()
     };
 
-    // Between desert and rainforest, trees and grass share the ground, and the
-    // trees look for water deeper down.
-    let savannas = warm(300.0, 1500.0);
+    // Between desert and forest, trees and grass share the ground, and the
+    // trees look for water deeper down. Without fire, trees close ranks from
+    // about 600 mm up (Bond et al. 2005).
+    let savannas = warm(200.0, 600.0);
     let shared: Vec<&&Spot> = savannas
         .iter()
         .filter(|p| {
@@ -140,7 +140,7 @@ fn every_kind_of_plant_finds_the_water_that_suits_it() {
     };
     let (trees, grass) = (deep(GrowthForm::Tree), deep(GrowthForm::Herb));
     eprintln!(
-        "trees and grass share {} of {} cells with 300–1500 mm; {:.0}% of tree roots and {:.0}% of grass roots lie below the topsoil",
+        "trees and grass share {} of {} cells with 200–600 mm; {:.0}% of tree roots and {:.0}% of grass roots lie below the topsoil",
         shared.len(),
         savannas.len(),
         100.0 * trees,
@@ -168,20 +168,21 @@ fn every_kind_of_plant_finds_the_water_that_suits_it() {
     assert!(rain > 1.2 * usual, "{rain} of {usual}");
     assert!((5.0..22.0).contains(&warmth), "{warmth}");
 
-    // Fleshy plants belong to seasonal deserts, and deserts proper are bare.
+    // Fleshy plants belong to the edges of deserts, and deserts proper are
+    // bare.
     let fleshy = |cells: &[&Spot]| {
         let all = mean(cells.iter().map(|p| leaves(w, p.cell, ground, |_, _| true)));
         let these = cover(w, cells.iter().copied(), ground, GrowthForm::Succulent);
         (these, these / all)
     };
-    let (dry, dry_share) = fleshy(&warm(100.0, 450.0));
+    let (dry, dry_share) = fleshy(&warm(100.0, 300.0));
     let (_, wet_share) = fleshy(&warm(900.0, 1e9));
     eprintln!(
-        "succulents have {dry:.2} m² of leaf per m² at 100–450 mm, {:.0}% of all there, and {:.0}% above 900 mm",
+        "succulents have {dry:.2} m² of leaf per m² at 100–300 mm, {:.0}% of all there, and {:.0}% above 900 mm",
         100.0 * dry_share,
         100.0 * wet_share
     );
-    assert!(dry > 0.15 && dry_share > 1.5 * wet_share);
+    assert!(dry > 0.1 && dry_share > 5.0 * wet_share);
     let desert = mean(
         warm(0.0, 50.0)
             .iter()

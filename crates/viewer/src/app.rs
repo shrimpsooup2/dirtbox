@@ -39,11 +39,6 @@ const SPEEDS: [(f64, &str); 7] = [
     (100_000.0, "100k×"),
     (1_000_000.0, "1M×"),
 ];
-/// Planet days per wall second above which the climate is sampled rather
-/// than run every day (see `World::set_climate_stride`).
-const STRIDE_THRESHOLD_DAYS: f64 = 30.0;
-/// Climate stride while fast-forwarding to a milestone.
-const FAST_FORWARD_STRIDE: u32 = 10;
 /// Longest fast-forward, planet years.
 const FAST_FORWARD_LIMIT: f64 = 500.0;
 /// Above this many planet seconds per wall second the climate switches to
@@ -272,7 +267,6 @@ impl DirtboxApp {
         if let Some(ff) = &self.fast_forward {
             // As fast as this computer allows, until the milestone.
             l.world.set_climate_mode(StepMode::DailyMean);
-            l.world.set_climate_stride(FAST_FORWARD_STRIDE);
             let state = l.world.state();
             let years_done = (state.planet_seconds() - ff.from) / state.calendar().year_length;
             let before = state.now().seconds();
@@ -311,7 +305,6 @@ impl DirtboxApp {
                 self.notice = Some((m, Instant::now()));
                 self.fast_forward = None;
                 self.paused = true;
-                l.world.set_climate_stride(1);
             }
             l.colours_dirty = true;
             ctx.request_repaint();
@@ -328,15 +321,6 @@ impl DirtboxApp {
             StepMode::Diurnal
         };
         l.world.set_climate_mode(mode);
-        let days_per_second = self.speed * k / 86_400.0;
-        let stride = if mode == StepMode::DailyMean && days_per_second > STRIDE_THRESHOLD_DAYS {
-            (days_per_second / STRIDE_THRESHOLD_DAYS)
-                .round()
-                .clamp(1.0, 10.0) as u32
-        } else {
-            1
-        };
-        l.world.set_climate_stride(stride);
 
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
         l.sim_target_seconds += dt * self.speed;
@@ -430,9 +414,7 @@ impl DirtboxApp {
                 ui.label(format!("Sim {}", sim_clock(state.now().seconds())));
                 ui.separator();
                 ui.label(planet_date(state)).on_hover_text(
-                    if state.climate_stride() > 1 {
-                        "Fast forward: the climate is simulated one day in every few, so seasons are milder than they should be. Slow down for full detail."
-                    } else if state.climate_mode() == StepMode::DailyMean {
+                    if state.climate_mode() == StepMode::DailyMean {
                         "At this speed the climate takes day-long steps (no day/night cycle)."
                     } else {
                         "The climate steps hourly, with day and night."
@@ -641,6 +623,15 @@ impl DirtboxApp {
                     .max_by(|a, b| a.water.total_cmp(&b.water))
                 {
                     row(ui, "Sea salt", salt_text(sea.salinity()));
+                    let (water, _) = state.seawater();
+                    let co2 = state.planet().atmosphere.co2;
+                    let ph = state.sea_carbon.ph(&water, co2);
+                    let gt = state.sea_carbon.carbon * 12.0 / 1e15;
+                    row(
+                        ui,
+                        "Carbon in the sea",
+                        format!("{} Gt C, pH {ph:.2}", overlay::group(gt as f32)),
+                    );
                 }
                 let tides = state.planet().tides();
                 if tides.period > 0.0 {
@@ -1183,7 +1174,7 @@ impl DirtboxApp {
         });
         ui.label(
             RichText::new(format!(
-                "Runs as fast as this computer can (climate sampled every {FAST_FORWARD_STRIDE} days) until it happens, for up to {FAST_FORWARD_LIMIT:.0} planet years. It may never happen."
+                "Runs as fast as this computer can until it happens, for up to {FAST_FORWARD_LIMIT:.0} planet years. It may never happen."
             ))
             .weak()
             .small(),

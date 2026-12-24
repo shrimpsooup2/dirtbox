@@ -2,8 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use dirtbox_chemistry::{Biosphere, Environment, LifeParams, Milestone, MutationRates};
+use dirtbox_chemistry::{
+    Biosphere, Environment, LifeParams, Milestone, MutationRates, SeaCarbon, Seawater,
+    moles_per_bar,
+};
 use dirtbox_climate::{Climate, ClimateParams, StepInputs, StepMode};
+use dirtbox_core::consts::FREEZING_FRESH;
 use dirtbox_core::lineage::LineageId;
 use dirtbox_core::{Calendar, PlanetClock, Rng, SimTime, TimeModel};
 use dirtbox_geology::{GenerateOptions, Geology};
@@ -89,9 +93,6 @@ pub struct WorldState {
     evolution: EvolutionSettings,
     planet: PlanetParams,
     climate_mode: StepMode,
-    /// In daily-mean mode, the climate integrates one day in every this many
-    /// (fast forward); life still steps daily.
-    climate_stride: u32,
     mutation_rates: MutationRates,
     /// How many times faster than the geologic clock the plates move.
     tectonic_speed: f64,
@@ -100,6 +101,8 @@ pub struct WorldState {
     /// Plates, crust and mantle, unless the landscape is fixed.
     pub geology: Option<Geology>,
     pub climate: Climate,
+    /// Carbon dissolved in the seas, which trade it with the air.
+    pub sea_carbon: SeaCarbon,
     pub life: Biosphere,
     pub vegetation: Vegetation,
     pub animals: Animals,
@@ -133,10 +136,6 @@ impl WorldState {
 
     pub fn climate_mode(&self) -> StepMode {
         self.climate_mode
-    }
-
-    pub fn climate_stride(&self) -> u32 {
-        self.climate_stride
     }
 
     /// Microbial mutation rates with the player's multipliers applied.
@@ -173,6 +172,8 @@ impl WorldState {
             MutationBoost::Fixed => 1,
         });
         h.write_f64(self.planet.atmosphere.co2);
+        h.write_f64(self.sea_carbon.carbon);
+        h.write_f64(self.sea_carbon.alkalinity);
         for i in 0..self.grid.cell_count() {
             h.write_f64(self.terrain.elevation[i]);
             h.write_f64(self.climate.temperature[i]);
@@ -227,6 +228,57 @@ impl WorldState {
         });
         self.planet.atmosphere.co2 = (self.planet.atmosphere.co2 + report.co2_change).max(0.0);
         self.book_rock_carbon(report.outgassed, report.weathered);
+        // The deep sea turns over in centuries, so it keeps geologic time.
+        let (water, open) = self.seawater();
+        self.planet.atmosphere.co2 += self.sea_carbon.breathe(
+            &water,
+            self.planet.atmosphere.co2,
+            moles_per_bar(&self.planet),
+            open,
+            dt * geologic_rate.max(1.0 / self.calendar.year_length),
+        );
+    }
+
+    /// The water of all the seas, as their surface is now, and the share of
+    /// that surface that is free of ice.
+    pub fn seawater(&self) -> (Seawater, f64) {
+        let c = &self.climate;
+        let (mut all, mut open, mut warmth) = (0.0, 0.0, 0.0);
+        for (i, area) in c.geometry().area.iter().enumerate() {
+            if self.terrain.ocean_mask()[i] {
+                all += area;
+                if !c.is_ice_covered(i as CellId) {
+                    open += area;
+                    warmth += area * c.temperature[i];
+                }
+            }
+        }
+        let (mass, salt) = c
+            .salt
+            .seas
+            .iter()
+            .fold((0.0, 0.0), |(m, s), sea| (m + sea.water, s + sea.salt));
+        let water = Seawater {
+            mass,
+            temperature: if open > 0.0 {
+                warmth / open
+            } else {
+                FREEZING_FRESH
+            },
+            salinity: if mass > 0.0 { salt / mass } else { 0.0 },
+        };
+        (water, if all > 0.0 { open / all } else { 0.0 })
+    }
+
+    /// Gives the seas the carbon they would hold after ages under the present
+    /// air: for new worlds, and where the player changes the air or the sea.
+    pub(crate) fn settle_sea_carbon(&mut self) {
+        let (water, _) = self.seawater();
+        self.sea_carbon = if water.mass > 0.0 {
+            SeaCarbon::settled(&water, self.planet.atmosphere.co2)
+        } else {
+            SeaCarbon::default()
+        };
     }
 
     /// Advances chemistry and microbes over `[start, start + dt)` of planet
@@ -406,26 +458,15 @@ impl System for ClimateSystem {
     fn cadence(&self, state: &WorldState) -> Cadence {
         Cadence::planet_seconds(match state.climate_mode {
             StepMode::Diurnal => 3_600.0,
-            StepMode::DailyMean => {
-                state.calendar.day_length.min(86_400.0) * state.climate_stride as f64
-            }
+            StepMode::DailyMean => state.calendar.day_length.min(86_400.0),
         })
     }
 
     fn run(&mut self, state: &mut WorldState, ctx: &StepContext) {
-        let elapsed = ctx.elapsed_planet_seconds;
-        if elapsed <= 0.0 {
+        let dt = ctx.elapsed_planet_seconds;
+        if dt <= 0.0 {
             return;
         }
-        // With a stride, the climate integrates only the last day of each
-        // stretch: seasons still come at the right time and annual means hold,
-        // but the seasonal swing is damped. Long steps aren't stable, so this
-        // is the fast-forward instead.
-        let dt = if state.climate_mode == StepMode::DailyMean && state.climate_stride > 1 {
-            elapsed.min(state.calendar.day_length.min(86_400.0))
-        } else {
-            elapsed
-        };
         state.step_climate(ctx.planet_seconds - dt, dt);
     }
 }
@@ -556,17 +597,18 @@ impl World {
             evolution: config.evolution,
             planet: config.planet,
             climate_mode: StepMode::Diurnal,
-            climate_stride: 1,
             mutation_rates: config.mutation_rates,
             tectonic_speed: 1.0,
             grid,
             terrain,
             geology,
             climate,
+            sea_carbon: SeaCarbon::default(),
             life,
             vegetation,
             animals,
         };
+        state.settle_sea_carbon();
         let ice = state.ice_volume();
         if let Some(g) = &mut state.geology {
             g.count_ice(ice);
@@ -670,8 +712,21 @@ impl World {
         if let Some(g) = &mut self.state.geology {
             g.set_planet(&self.state.grid, &self.state.planet, &planet);
         }
-        self.state.calendar = planet.calendar();
-        self.state.planet = planet;
+        let old = std::mem::replace(&mut self.state.planet, planet);
+        let new = &self.state.planet;
+        self.state.calendar = new.calendar();
+        if (
+            old.atmosphere.co2,
+            old.body.radius(),
+            old.terrain.ocean_salinity,
+        ) != (
+            new.atmosphere.co2,
+            new.body.radius(),
+            new.terrain.ocean_salinity,
+        ) || old.body.gravity() != new.body.gravity()
+        {
+            self.state.settle_sea_carbon();
+        }
         self.state.follow_volcanoes();
         self.reschedule();
         Ok(())
@@ -682,18 +737,6 @@ impl World {
         evolution.validate()?;
         self.state.evolution = evolution;
         Ok(())
-    }
-
-    /// In daily-mean mode, runs one climate day in every `stride` while life
-    /// keeps stepping daily: the fast-forward for the microbial era. Seasons
-    /// are damped (the climate has less time to respond to them); annual
-    /// means are kept.
-    pub fn set_climate_stride(&mut self, stride: u32) {
-        let stride = stride.clamp(1, 30);
-        if self.state.climate_stride != stride {
-            self.state.climate_stride = stride;
-            self.reschedule();
-        }
     }
 
     /// Starts life with what the air allows: see [`Biosphere::seed`]. Returns

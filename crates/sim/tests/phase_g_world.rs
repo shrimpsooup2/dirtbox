@@ -57,7 +57,7 @@ fn inland(w: &World) -> CellId {
 fn carbon(w: &World) -> f64 {
     let s = w.state();
     let g = s.geology.as_ref().unwrap();
-    let air = s.planet().atmosphere.co2 * moles_per_bar(s.planet());
+    let air = s.planet().atmosphere.co2 * moles_per_bar(s.planet()) + s.sea_carbon.carbon;
     g.crust_carbon(&s.grid) + g.mantle.carbon + air
 }
 

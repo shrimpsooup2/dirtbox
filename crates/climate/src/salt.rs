@@ -22,7 +22,7 @@ use dirtbox_core::consts::{FREEZING_FRESH, SEA_WATER_DENSITY};
 use dirtbox_planet::{Drainage, EARTH_EROSION, Terrain};
 
 use crate::land::LandWater;
-use crate::transport::{Geometry, diffuse_implicit_limited};
+use crate::transport::{EXACT, Geometry, diffuse_by};
 
 /// Length of a year on Earth, s, in which geologic rates are given.
 const YEAR: f64 = 3.155_76e7;
@@ -287,7 +287,7 @@ impl Salt {
             })
             .collect();
         let mut extra: Vec<f64> = (0..n).map(|i| self.excess[i] / capacity[i]).collect();
-        diffuse_implicit_limited(geo, &mut extra, &capacity, &conductance, 1.0, dt, 200);
+        diffuse_by(geo, &mut extra, &capacity, &conductance, 1.0, dt, EXACT);
         // What the surface of a sea has too much of, its deep water has too
         // little of: excess is counted from the mean of the whole sea.
         let mut off = vec![0.0; self.seas.len()];

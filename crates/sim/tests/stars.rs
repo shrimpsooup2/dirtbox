@@ -97,7 +97,6 @@ fn plants_adapt_their_pigments_to_a_red_star() {
         config.planet.orbit.semi_major_axis = distance;
         config.vegetation.time_lapse = 100.0;
         let mut w = world(config, StepMode::DailyMean);
-        w.set_climate_stride(5);
         let land: Vec<u32> = {
             let s = w.state();
             s.grid.cells().filter(|&c| !s.terrain.is_ocean(c)).collect()

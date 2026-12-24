@@ -17,7 +17,6 @@ pub struct LifeRun {
     pub years: f64,
     pub subdivision: u32,
     pub seed: u64,
-    pub stride: u32,
     pub mutation: f64,
     pub structural: f64,
     pub until: Option<Milestone>,
@@ -81,7 +80,6 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
     let started = Instant::now();
     let mut world = World::with_spin_up(config, 3.0, &mut |_| {})?;
     world.set_climate_mode(StepMode::DailyMean);
-    world.set_climate_stride(cfg.stride);
     if let Some(t) = cfg.time_lapse {
         world.state_mut().set_vegetation_time_lapse(t);
     }
@@ -111,10 +109,9 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
     }
     let s = world.state();
     println!(
-        "{} · {} cells · climate every {} day(s) · spin-up {:.1} s",
+        "{} · {} cells · spin-up {:.1} s",
         cfg.preset.name(),
         s.grid.cell_count(),
-        cfg.stride,
         started.elapsed().as_secs_f64()
     );
     let year_sim = s.calendar().year_length / s.time_model().season_speed;

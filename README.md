@@ -12,8 +12,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 
 Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
 (multicellularity and producers), 4 (motile bodies and metabolism) and G (geology and
-plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1) and
-its chemistry (W2) work.
+plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1), its
+chemistry (W2) and how plants live with it (W3) work.
 
 | Crate | What it does |
 |---|---|
@@ -22,7 +22,7 @@ its chemistry (W2) work.
 | `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; moons and tides; seven presets; noise terrain, vents and terraforming brushes |
 | `crates/geology` | Plates that move by a balance of forces, crust and mantle, volcanoes, mountains, erosion and sediment, sea level, and growing worlds with a tectonic history |
 | `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, soils, groundwater, wetlands, rivers, lakes with layers and ice, glaciers, permafrost, salt, coastal tides, climate zones, optional carbon cycle with weathering per cell |
-| `crates/chemistry` | Dissolved pools in seas, soils, marshes and lakes; microbial genomes with eight metabolic pathways and salt tolerance; strain fields, metabolism, dispersal by water, mutation, milestones |
+| `crates/chemistry` | Dissolved pools in seas, soils, marshes and lakes; microbial genomes with eight metabolic pathways and salt tolerance; strain fields, metabolism, dispersal by water, mutation, milestones; carbon dissolved in the sea |
 | `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution), litter and peat, and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
 | `crates/sim` | The world (planet, geology, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
 | `crates/hw` | Hardware detection, calibration benchmark, population-budget recommendation |
@@ -73,6 +73,19 @@ worlds, and seeds spread to the next cell. Seeded on modern Earth, forests fill 
 zones, grass the margins, and deserts and ice stay bare; forests darken the land and draw
 down CO₂. From short herbs, tall plants evolve where canopies are dense. Land plants need an
 ozone layer first.
+
+Plants live by their water. Dry soil, salt and height all pull on the same thread of water
+inside them, and each plant can bear only so much. Roots grow into the topsoil, the subsoil
+or down to the water table and share what flows there. Leaves can save water by closing
+their pores, concentrating CO₂ (C4) or breathing at night (CAM), and fleshy ones store it.
+Air channels let roots live in marshes, salt-proof roots on shores, and floating seeds
+travel by river and coast. The tests check that trees root deeper than grass where the two
+share dry country, the tallest forests stand where it is wet and mild, cacti keep to dry
+country, and saltworts ring salt lakes. Sown with plants of dry land only, a world evolves
+its own marsh and shore plants.
+
+The sea holds some sixty times the carbon of the air and makes up for most of what forests
+take or volcanoes add, as Earth's does.
 
 Stars are adjustable: type (M to A), mass, brightness and flares, plus an optional second
 star, either a close pair the planet circles (two suns that can eclipse) or a distant
@@ -149,8 +162,9 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
 - **New world…**: pick a preset, seed and grid size, whether to start with life, and whether
   the land has a tectonic history (up to about a minute to grow) or is random (quick).
   New worlds default to Early Earth with base bacteria.
-- Space pauses and resumes. The speed buttons set sim seconds per real second. At the
-  highest speeds the climate is sampled every few days (the date's tooltip says so).
+- Space pauses and resumes. The speed buttons set sim seconds per real second. At
+  high speeds the climate takes day-long steps, without day and night (the date's tooltip
+  says so).
 - **Settings** tab: mutation and structural-mutation multipliers (0–100×) to speed up
   or freeze evolution.
 - On first launch the Performance window opens. Run calibration and pick a
