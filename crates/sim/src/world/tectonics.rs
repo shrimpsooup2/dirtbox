@@ -208,9 +208,10 @@ impl World {
             if s.climate.params.carbon_cycle {
                 s.balance_carbon();
             }
+            // The seas gather salt all the while.
+            s.climate.age_salt(&s.planet, &s.terrain, step * 1e6);
             let icy = s.climate.summary(&s.grid, &s.terrain).ice_fraction > 0.8;
-            let canopy = std::mem::take(&mut s.climate.canopy);
-            s.climate = dirtbox_climate::spin_up(
+            let settled = dirtbox_climate::spin_up(
                 &s.grid,
                 &s.planet,
                 &s.terrain,
@@ -219,7 +220,9 @@ impl World {
                 SETTLE_YEARS,
                 &mut |f| progress((k as f64 + 0.3 + 0.7 * f) / stretches),
             );
-            s.climate.canopy = canopy;
+            let old = std::mem::replace(&mut s.climate, settled);
+            s.climate.canopy = old.canopy;
+            s.climate.salt.keep_seas(&old.salt);
         }
         s.geology.as_mut().unwrap().quakes_logged = quakes;
         progress(1.0);

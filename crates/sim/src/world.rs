@@ -182,6 +182,8 @@ impl WorldState {
                 h.write_f64(snow);
             }
             h.write_f64(self.climate.glaciers.ice[i]);
+            h.write_f64(self.climate.salt.lake[i]);
+            h.write_f64(self.climate.salt.sea_surface(i));
             let land = &self.climate.land;
             for store in [
                 &land.topsoil,
@@ -635,6 +637,10 @@ impl World {
                 &self.state.terrain,
                 planet.body.radius(),
             );
+        }
+        if planet.terrain.ocean_salinity != self.state.planet.terrain.ocean_salinity {
+            let salt = &mut self.state.climate.salt;
+            salt.set_sea_salinity(planet.terrain.ocean_salinity);
         }
         if let Some(g) = &mut self.state.geology {
             g.set_planet(&self.state.grid, &self.state.planet, &planet);

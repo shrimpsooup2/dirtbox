@@ -151,6 +151,11 @@ pub enum Overlay {
     HeatFlow,
     Volcanoes,
     Erosion,
+    SurfaceWater,
+    Groundwater,
+    Salinity,
+    FrozenGround,
+    Tides,
 }
 
 /// Rocks lying at the surface, for the rock map: names and colours, in the
@@ -160,6 +165,13 @@ pub const ROCKS: [(&str, u32); 4] = [
     ("Basalt", 0x3987e5),
     ("Sediment", 0xc98500),
     ("Limestone", 0x199e70),
+];
+
+/// Kinds of frozen ground: names and colours.
+const FROZEN: [(&str, u32); 3] = [
+    ("Glaciers and ice sheets", 0xe6eaee),
+    ("Permafrost", 0x9085e9),
+    ("Frozen for now", 0x3987e5),
 ];
 
 /// What plates do at their edges: names and colours.
@@ -324,7 +336,7 @@ impl Legend {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 32] = [
+    pub const ALL: [Overlay; 37] = [
         Overlay::Satellite,
         Overlay::Elevation,
         Overlay::Temperature,
@@ -334,6 +346,11 @@ impl Overlay {
         Overlay::Clouds,
         Overlay::SnowIce,
         Overlay::Rivers,
+        Overlay::SurfaceWater,
+        Overlay::Groundwater,
+        Overlay::Salinity,
+        Overlay::FrozenGround,
+        Overlay::Tides,
         Overlay::ClimateZones,
         Overlay::Sunlight,
         Overlay::Latitude,
@@ -370,6 +387,11 @@ impl Overlay {
             Overlay::Clouds => "Cloud cover",
             Overlay::SnowIce => "Snow and ice",
             Overlay::Rivers => "Rivers",
+            Overlay::SurfaceWater => "Lakes and wetlands",
+            Overlay::Groundwater => "Groundwater depth",
+            Overlay::Salinity => "Salinity",
+            Overlay::FrozenGround => "Glaciers and permafrost",
+            Overlay::Tides => "Tides",
             Overlay::ClimateZones => "Climate zones",
             Overlay::Sunlight => "Sunlight",
             Overlay::Latitude => "Latitude",
@@ -457,6 +479,24 @@ impl Overlay {
                         }
                     }
                     Overlay::Rivers => c.land.discharge[i],
+                    Overlay::SurfaceWater => 100.0 * (c.land.lake_share[i] + c.land.wetland[i]),
+                    Overlay::Groundwater => c.land.water_table[i],
+                    Overlay::Salinity => 1e3 * c.salinity(t, i),
+                    // An entry of `FROZEN`, or −1.
+                    Overlay::FrozenGround => {
+                        if t.is_ocean(cell) {
+                            -1.0
+                        } else if c.glaciers.share(i) > 0.1 {
+                            0.0
+                        } else if c.land.permafrost(i) {
+                            1.0
+                        } else if c.land.frost[i] > 0.0 {
+                            2.0
+                        } else {
+                            -1.0
+                        }
+                    }
+                    Overlay::Tides => c.coasts.range[i],
                     Overlay::Sunlight => c.insolation[i],
                     Overlay::Latitude => grid.latitude(cell).to_degrees(),
                     Overlay::CellArea => grid.area(cell) * radius_km * radius_km,
@@ -753,6 +793,95 @@ impl Overlay {
                     "100,000 m³/s",
                     "River discharge on land, logarithmic.",
                 ),
+            ),
+            Overlay::SurfaceWater => (
+                (0..n)
+                    .map(|i| {
+                        if ocean[i] {
+                            hex(ZONE_OCEAN)
+                        } else {
+                            sequential(log_scale(values[i], 0.5, 100.0))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "0.5%",
+                    "100%",
+                    "Share of the land under lakes, bogs and marshes. Logarithmic.",
+                ),
+            ),
+            Overlay::Groundwater => (
+                (0..n)
+                    .map(|i| {
+                        if ocean[i] {
+                            hex(ZONE_OCEAN)
+                        } else {
+                            // Shallow is light, like the wetlands it feeds.
+                            sequential(1.0 - log_scale(values[i], 0.3, 100.0))
+                        }
+                    })
+                    .collect(),
+                Legend::sequential(
+                    "100 m down",
+                    "30 cm down",
+                    "Depth from the ground to the water table. Logarithmic.",
+                ),
+            ),
+            Overlay::Salinity => (
+                values
+                    .iter()
+                    .map(|&s| {
+                        // Around Earth's sea, stretched there so that the
+                        // small differences between seas show.
+                        let off = (s.max(1e-3) / 35.0).ln() / 100f32.ln();
+                        diverging(off.signum() * off.abs().min(1.0).sqrt())
+                    })
+                    .collect(),
+                Legend {
+                    scale: Scale::Diverging,
+                    low: "fresh".into(),
+                    mid: Some("35 g/kg".into()),
+                    high: "brine".into(),
+                    note: "Salt in the sea's surface, in lakes, and elsewhere in streams. Grey is as salty as Earth's sea.",
+                    categories: Vec::new(),
+                },
+            ),
+            Overlay::FrozenGround => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] >= 0.0 {
+                            hex(FROZEN[values[i] as usize].1)
+                        } else {
+                            empty(ocean[i])
+                        }
+                    })
+                    .collect(),
+                Legend::categorical(
+                    FROZEN.iter().map(|&(name, c)| (name, hex(c))).collect(),
+                    "Ground that stays frozen all year holds up the water, so its summers are boggy.",
+                ),
+            ),
+            Overlay::Tides => (
+                (0..n)
+                    .map(|i| {
+                        if values[i] > 0.0 {
+                            sequential(log_scale(values[i], 0.1, 10.0))
+                        } else {
+                            empty(ocean[i])
+                        }
+                    })
+                    .collect(),
+                if values.iter().any(|&v| v > 0.0) {
+                    Legend::sequential(
+                        "10 cm",
+                        "10 m",
+                        "Height between low and high water at spring tides. Logarithmic. Wide shelves and bays raise it.",
+                    )
+                } else {
+                    Legend::none(
+                        "This world has no tides: nothing moves across its sky to pull at the sea. Add a moon in the Planet tab.",
+                    )
+                },
             ),
             Overlay::ClimateZones => match state.climate.stats.last_year.as_ref() {
                 None => (
@@ -1103,6 +1232,7 @@ fn satellite(state: &WorldState, i: usize) -> Rgb {
         });
         let ground = lerp(ground, leaves, cover * 0.95);
         let snow = (c.snow(i) / 60.0).clamp(0.0, 1.0) as f32;
+        let ground = lerp(ground, hex(0xd3e2ea), c.glaciers.share(i) as f32);
         let ground = lerp(ground, hex(0xf2f4f6), snow);
         // Big rivers show as blue threads.
         let river = log_scale(c.land.discharge[i] as f32, 2_000.0, 200_000.0);
@@ -1158,6 +1288,12 @@ pub fn describe(overlay: Overlay, value: f32) -> Option<String> {
         Overlay::Clouds => format!("{value:.0}%"),
         Overlay::SnowIce => format!("{value:.2} m"),
         Overlay::Rivers => format!("{} m³/s", group(value)),
+        Overlay::SurfaceWater => format!("{value:.1}% of the land"),
+        Overlay::Groundwater => format!("{} m down", significant(value)),
+        Overlay::Salinity => format!("{} g/kg", significant(value)),
+        Overlay::FrozenGround if value < 0.0 => return None,
+        Overlay::FrozenGround => FROZEN[value as usize].0.into(),
+        Overlay::Tides => format!("{} m", significant(value)),
         Overlay::Sunlight => format!("{value:.0} W/m²"),
         Overlay::Latitude => format!(
             "{:.1}° {}",

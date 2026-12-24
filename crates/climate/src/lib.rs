@@ -22,25 +22,28 @@
 pub mod ice;
 pub mod land;
 pub mod physics;
+pub mod salt;
 pub mod stats;
+pub mod tides;
 pub mod transport;
 pub mod wind;
 
 use dirtbox_core::Vec3;
 use dirtbox_core::consts::{
     CP_AIR, CP_FRESH_WATER, CP_SEA_WATER, EARTH_GRAVITY, EARTH_ROTATION_RATE, FREEZING_FRESH,
-    FREEZING_SEA, FRESH_WATER_DENSITY, ICE_DENSITY, LATENT_FUSION, LATENT_VAPORISATION, R_AIR,
-    SEA_WATER_DENSITY,
+    FRESH_WATER_DENSITY, ICE_DENSITY, LATENT_FUSION, LATENT_VAPORISATION, R_AIR, SEA_WATER_DENSITY,
 };
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_planet::{
-    EARTH_EROSION, PlanetParams, Terrain, daily_mean_insolation, instantaneous_insolation,
+    EARTH_EROSION, PlanetParams, Terrain, Tides, daily_mean_insolation, instantaneous_insolation,
 };
 
 pub use dirtbox_planet::Drainage;
 pub use ice::Glaciers;
 pub use land::LandWater;
+pub use salt::Salt;
 pub use stats::{ClimateZone, MonthlyStats, YearSummary};
+pub use tides::Coasts;
 pub use wind::CirculationSummary;
 
 use physics::*;
@@ -54,6 +57,10 @@ const GEOLOGIC_YEAR: f64 = 3.155_76e7;
 /// Pace of ice while a new world's climate settles: its ice sheets should
 /// start near their balance.
 const SPIN_UP_ICE: f64 = 10_000.0;
+
+/// Age of a new world's lakes, years: how long they have been gathering salt.
+/// Swings of the climate drown or dry out most lakes in less than an ice age.
+const LAKE_AGE: f64 = 50_000.0;
 
 /// How often the circulation is recomputed, planet s.
 const WIND_INTERVAL: f64 = 6.0 * 3600.0;
@@ -211,6 +218,46 @@ pub struct GlobalSummary {
     pub outgoing: f64,
 }
 
+/// Water in each of the planet's stores, kg.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reservoirs {
+    pub sea: f64,
+    pub sea_ice: f64,
+    pub glaciers: f64,
+    pub snow: f64,
+    pub ground: f64,
+    pub soil: f64,
+    pub fresh_lakes: f64,
+    pub salt_lakes: f64,
+    pub rivers: f64,
+    pub air: f64,
+}
+
+impl Reservoirs {
+    /// Each store's name and water, kg, largest on Earth first.
+    pub fn named(&self) -> [(&'static str, f64); 10] {
+        [
+            ("Sea", self.sea),
+            ("Glaciers", self.glaciers),
+            ("Groundwater", self.ground),
+            ("Salt lakes", self.salt_lakes),
+            ("Fresh lakes", self.fresh_lakes),
+            ("Sea ice", self.sea_ice),
+            ("Soil", self.soil),
+            ("Air", self.air),
+            ("Snow", self.snow),
+            ("Rivers", self.rivers),
+        ]
+    }
+
+    pub fn total(&self) -> f64 {
+        self.named().iter().map(|s| s.1).sum()
+    }
+}
+
+/// Water saltier than this is not fresh, kg/kg.
+pub const FRESH: f64 = 3.0e-3;
+
 pub struct Climate {
     pub params: ClimateParams,
     geo: Geometry,
@@ -231,6 +278,12 @@ pub struct Climate {
     pub ice_pace: Option<f64>,
     /// Water on and under the land: soils, groundwater, rivers and lakes.
     pub land: LandWater,
+
+    /// Salt in the seas, lakes and rivers.
+    pub salt: Salt,
+    /// Tides along the coasts, and the pull that raises them.
+    pub coasts: Coasts,
+    tides: Tides,
 
     // Diagnostics from the last step.
     pub wind: Vec<Vec3>,
@@ -282,6 +335,7 @@ impl Climate {
                 if frozen { t.min(230.0) } else { t }
             })
             .collect();
+        let freezing = salt::freezing(planet.terrain.ocean_salinity);
         let sea_ice = grid
             .cells()
             .map(|c| {
@@ -290,7 +344,7 @@ impl Climate {
                     0.0
                 } else if frozen {
                     3.0
-                } else if t < FREEZING_SEA - 5.0 {
+                } else if t < freezing - 5.0 {
                     1.5
                 } else {
                     0.0
@@ -310,8 +364,11 @@ impl Climate {
             .collect();
         let geo = Geometry::new(grid, radius);
         let drainage = Drainage::build(grid, terrain);
-        Self {
+        let mut climate = Self {
             land: LandWater::new(grid, &geo, terrain, &drainage),
+            salt: Salt::new(&geo, terrain, planet.terrain.ocean_salinity),
+            coasts: Coasts::default(),
+            tides: Tides::default(),
             geo,
             radius,
             temperature,
@@ -338,7 +395,9 @@ impl Climate {
             time_since_routing: 0.0,
             ocean_water: 0.0,
             params,
-        }
+        };
+        climate.map_tides(planet, terrain);
+        climate
     }
 
     /// Where water flows on land (rebuilt when the terrain changes).
@@ -365,6 +424,34 @@ impl Climate {
             })
             .sum();
         cells + self.land.total(&self.geo) + self.ocean_water
+    }
+
+    /// Where the planet's water is.
+    pub fn reservoirs(&self, terrain: &Terrain) -> Reservoirs {
+        let mut r = Reservoirs {
+            sea: self.salt.seas.iter().map(|s| s.water - s.salt).sum(),
+            ..Default::default()
+        };
+        let ocean = terrain.ocean_mask();
+        for i in 0..ocean.len() {
+            let area = self.geo.area[i];
+            r.air += self.vapour[i] * area;
+            r.sea_ice += self.sea_ice[i] * ICE_DENSITY * area;
+            if ocean[i] {
+                continue;
+            }
+            r.glaciers += self.glaciers.ice[i] * area;
+            r.snow += self.glaciers.mean_snow(i) * area;
+            r.ground += self.land.groundwater(i) * area;
+            r.soil += (self.land.topsoil[i] + self.land.subsoil[i]) * area;
+            r.rivers += self.land.channel[i];
+            if self.salt.lake_salinity[i] > FRESH {
+                r.salt_lakes += self.land.lake[i];
+            } else {
+                r.fresh_lakes += self.land.lake[i];
+            }
+        }
+        r
     }
 
     /// Snow on the land of a cell, mean, kg m⁻² (water equivalent).
@@ -555,13 +642,15 @@ impl Climate {
                     let ice = self.sea_ice[i] * ICE_DENSITY / dt;
                     (0.05 * potential, LATENT_VAPORISATION + LATENT_FUSION, ice)
                 } else {
-                    (potential, LATENT_VAPORISATION, f64::INFINITY)
+                    let salty = salt::sea_evaporates(self.salt.sea_surface(i), rh);
+                    (potential * salty, LATENT_VAPORISATION, f64::INFINITY)
                 }
             } else {
                 // Snow buries part of the ground, and glaciers seal it off.
                 let snowy = self.glaciers.snow_cover(i, 10.0);
                 let buried = snowy.max(self.glaciers.share(i));
-                drying = self.land.drying(&self.geo, i, potential, leaves, dt);
+                let brine = salt::brine_evaporates(self.salt.lake_salinity[i], rh);
+                drying = self.land.drying(&self.geo, i, potential, brine, leaves, dt);
                 drying.shrink(1.0 - buried);
                 drying.snow = 0.3 * potential * snowy;
                 let wanted = drying.total();
@@ -580,9 +669,10 @@ impl Climate {
             let glow = outgoing_longwave(t, tau, self.vapour[i], g);
             let mut gain = absorbed - glow.flux;
             let mut stiffness = glow.slope;
+            let freezing = self.salt.freezing(i);
             let ice_k = if ice_cover {
                 let k = p.ice_conductivity / self.sea_ice[i].max(0.1);
-                gain += k * (FREEZING_SEA - t);
+                gain += k * (freezing - t);
                 stiffness += k;
                 k
             } else {
@@ -608,6 +698,7 @@ impl Climate {
                 self.sea_ice[i] -= rate * dt / ICE_DENSITY;
             } else if ocean[i] {
                 self.ocean_water -= rate * dt * self.geo.area[i];
+                self.salt.fresh[i] -= rate * dt;
             } else if wanted > 0.0 {
                 self.land.dry(&self.geo, i, &drying, rate / wanted, dt);
                 self.glaciers.sublimate(i, drying.snow * rate / wanted * dt);
@@ -615,17 +706,18 @@ impl Climate {
             if !ocean[i] {
                 let open_water = potential * (1.0 + saturation_growth(t) * (new_t - t)).max(0.0);
                 self.land
-                    .note_lake_loss(i, open_water - self.precipitation[i], dt);
+                    .note_losses(i, rate, open_water - self.precipitation[i], dt);
             }
             self.vapour[i] += rate * dt;
             self.evaporation[i] = rate;
             if ice_cover {
                 // Heat drawn up through the ice freezes more water at its base.
-                let conducted = ice_k * (FREEZING_SEA - new_t);
+                let conducted = ice_k * (freezing - new_t);
                 if conducted > 0.0 {
                     let grow = conducted * dt / (ICE_DENSITY * LATENT_FUSION);
                     self.sea_ice[i] += grow;
                     self.ocean_water -= grow * ICE_DENSITY * self.geo.area[i];
+                    self.salt.fresh[i] -= grow * ICE_DENSITY;
                 }
             }
             self.temperature[i] = new_t;
@@ -687,8 +779,10 @@ impl Climate {
                     } else {
                         // Snow melting into open water takes its fusion heat back.
                         self.ocean_water += condensed * self.geo.area[i];
+                        self.salt.fresh[i] += condensed;
                     }
                 } else {
+                    self.salt.fresh[i] += condensed;
                     let rain = self.glaciers.fall(i, condensed, t, chill[i]);
                     landing[i] += rain;
                     heat += (condensed - rain) * LATENT_FUSION;
@@ -773,14 +867,27 @@ impl Climate {
         self.time_since_routing += dt;
         let routing_interval = planet.calendar().day_length.min(86_400.0);
         if self.time_since_routing >= routing_interval {
-            self.ocean_water +=
-                self.land
-                    .route(&self.geo, terrain, &self.drainage, self.time_since_routing);
-            let pace = self
-                .ice_pace
-                .unwrap_or(input.geologic_rate * GEOLOGIC_YEAR)
-                .max(1.0);
-            self.move_ice(planet, terrain, self.time_since_routing, pace);
+            let since = self.time_since_routing;
+            let mut reached = vec![0.0; n];
+            self.land
+                .route(&self.geo, terrain, &self.drainage, since, &mut reached);
+            for (i, water) in reached.into_iter().enumerate() {
+                self.ocean_water += water;
+                self.salt.fresh[i] += water / self.geo.area[i];
+            }
+            let clock = (input.geologic_rate * GEOLOGIC_YEAR).max(1.0);
+            self.move_ice(planet, terrain, since, self.ice_pace.unwrap_or(clock));
+            self.salt.stir(
+                &self.geo,
+                self.params.ocean_diffusivity,
+                since,
+                self.land.covered(),
+            );
+            self.move_salt(planet, terrain, since * clock);
+            let tides = planet.tides();
+            if tides != self.tides {
+                self.map_tides(planet, terrain);
+            }
             self.time_since_routing = 0.0;
         }
 
@@ -844,6 +951,7 @@ impl Climate {
         for i in 0..ocean.len() {
             if calved[i] > 0.0 {
                 self.ocean_water += calved[i];
+                self.salt.fresh[i] += calved[i] / pace / self.geo.area[i];
                 // Icebergs cool the sea they melt in. The heat given off when
                 // their snow fell was that of one year in `pace`.
                 let melted = calved[i] / pace / self.geo.area[i];
@@ -856,6 +964,43 @@ impl Climate {
                 let rise = ice::height(self.glaciers.ice[i]) - ice::height(before[i]);
                 self.temperature[i] -= lapse * rise;
             }
+        }
+    }
+
+    /// Moves salt through rivers, lakes and seas for `dt` seconds of the
+    /// geologic clock.
+    fn move_salt(&mut self, planet: &PlanetParams, terrain: &Terrain, dt: f64) {
+        let ground = salt::Ground {
+            temperature: &self.temperature,
+            activity: planet.terrain.tectonic_activity,
+            gravity: planet.body.gravity(),
+        };
+        self.salt
+            .carry(&self.geo, terrain, &self.drainage, &self.land, &ground, dt);
+    }
+
+    /// Lets `years` pass for the salt alone, with the water flows of the last
+    /// year.
+    pub fn age_salt(&mut self, planet: &PlanetParams, terrain: &Terrain, years: f64) {
+        self.move_salt(planet, terrain, years * GEOLOGIC_YEAR);
+    }
+
+    /// Works out how high the tide runs on every coast.
+    fn map_tides(&mut self, planet: &PlanetParams, terrain: &Terrain) {
+        self.tides = planet.tides();
+        let gravity = planet.body.gravity();
+        self.coasts = Coasts::map(&self.geo, terrain, &self.land, &self.tides, gravity);
+    }
+
+    /// Salinity of the water to be found in a cell, kg/kg: the sea's surface,
+    /// the lakes, or else the streams.
+    pub fn salinity(&self, terrain: &Terrain, i: usize) -> f64 {
+        if terrain.ocean_mask()[i] {
+            self.salt.sea_surface(i)
+        } else if self.land.lake_share[i] > 0.0 {
+            self.salt.lake_salinity[i]
+        } else {
+            self.salt.ground[i]
         }
     }
 
@@ -882,7 +1027,7 @@ impl Climate {
             let water_t: Vec<f64> = (0..ocean.len())
                 .map(|i| {
                     if self.sea_ice[i] >= ice_cover {
-                        FREEZING_SEA
+                        self.salt.freezing(i)
                     } else {
                         self.temperature[i]
                     }
@@ -913,6 +1058,7 @@ impl Climate {
                     let melt = melt.min(self.sea_ice[i]);
                     self.sea_ice[i] -= melt;
                     self.ocean_water += melt * ICE_DENSITY * self.geo.area[i];
+                    self.salt.fresh[i] += melt * ICE_DENSITY;
                 } else {
                     self.temperature[i] += heat[i] / (c_ml * self.geo.area[i]);
                 }
@@ -933,6 +1079,7 @@ impl Climate {
         for i in 0..self.temperature.len() {
             let area = self.geo.area[i];
             if ocean[i] {
+                let freezing = self.salt.freezing(i);
                 if self.sea_ice[i] >= p.ice_cover_thickness {
                     // Ice surface: melt from the top above 0 °C.
                     if self.temperature[i] > FREEZING_FRESH {
@@ -940,30 +1087,33 @@ impl Climate {
                         let melt = (energy / (ICE_DENSITY * LATENT_FUSION)).min(self.sea_ice[i]);
                         self.sea_ice[i] -= melt;
                         self.ocean_water += melt * ICE_DENSITY * area;
+                        self.salt.fresh[i] += melt * ICE_DENSITY;
                         self.temperature[i] = FREEZING_FRESH
                             + (energy - melt * ICE_DENSITY * LATENT_FUSION) / capacity[i];
                     }
                     if self.sea_ice[i] < p.ice_cover_thickness {
                         // Broken up: back to open water at the freezing point.
-                        self.temperature[i] = FREEZING_SEA;
+                        self.temperature[i] = freezing;
                     }
                 } else {
-                    if self.temperature[i] < FREEZING_SEA {
-                        let deficit = c_ml * (FREEZING_SEA - self.temperature[i]);
+                    if self.temperature[i] < freezing {
+                        let deficit = c_ml * (freezing - self.temperature[i]);
                         let grow = deficit / (ICE_DENSITY * LATENT_FUSION);
                         self.sea_ice[i] += grow;
                         self.ocean_water -= grow * ICE_DENSITY * area;
-                        self.temperature[i] = FREEZING_SEA;
+                        self.salt.fresh[i] -= grow * ICE_DENSITY;
+                        self.temperature[i] = freezing;
                     } else if self.sea_ice[i] > 0.0 {
-                        let energy = c_ml * (self.temperature[i] - FREEZING_SEA);
+                        let energy = c_ml * (self.temperature[i] - freezing);
                         let melt = (energy / (ICE_DENSITY * LATENT_FUSION)).min(self.sea_ice[i]);
                         self.sea_ice[i] -= melt;
                         self.ocean_water += melt * ICE_DENSITY * area;
+                        self.salt.fresh[i] += melt * ICE_DENSITY;
                         self.temperature[i] -= melt * ICE_DENSITY * LATENT_FUSION / c_ml;
                     }
                     if self.sea_ice[i] >= p.ice_cover_thickness {
                         // Frozen over: the surface is now ice, starting at freezing.
-                        self.temperature[i] = self.temperature[i].min(FREEZING_SEA);
+                        self.temperature[i] = self.temperature[i].min(freezing);
                     }
                 }
             } else {
@@ -1077,7 +1227,7 @@ impl Climate {
             if now_ocean && !was_ocean[i] {
                 self.ocean_water += self.glaciers.water(i) * area;
                 self.glaciers.clear(i);
-                self.temperature[i] = self.temperature[i].max(FREEZING_SEA);
+                self.temperature[i] = self.temperature[i].max(self.salt.freezing(i));
             } else if !now_ocean && was_ocean[i] {
                 self.glaciers.snow[i] = [self.sea_ice[i] * ICE_DENSITY; ice::BANDS];
                 self.sea_ice[i] = 0.0;
@@ -1102,9 +1252,17 @@ impl Climate {
             }
         }
         self.drainage = Drainage::build(grid, terrain);
-        self.ocean_water +=
-            self.land
-                .terrain_changed(grid, &self.geo, was_ocean, terrain, &self.drainage);
+        let (gained, kept) = self.land.terrain_changed(
+            grid,
+            &self.geo,
+            was_ocean,
+            before.sea_level(),
+            terrain,
+            &self.drainage,
+        );
+        self.ocean_water += gained;
+        self.salt.terrain_changed(&self.geo, terrain, &kept);
+        self.map_tides(planet, terrain);
     }
 }
 
@@ -1274,7 +1432,7 @@ pub fn spin_up(
         if fine_ocean {
             fine.sea_ice[i] = if coarse_ocean {
                 coarse.sea_ice[ki]
-            } else if t_new < FREEZING_SEA {
+            } else if t_new < fine.salt.freezing(i) {
                 1.0
             } else {
                 0.0
@@ -1282,7 +1440,7 @@ pub fn spin_up(
             fine.temperature[i] = if fine.sea_ice[i] >= fine.params.ice_cover_thickness {
                 t_new.min(FREEZING_FRESH)
             } else {
-                t_new.max(FREEZING_SEA)
+                t_new.max(fine.salt.freezing(i))
             };
         } else {
             if !coarse_ocean {
@@ -1302,6 +1460,11 @@ pub fn spin_up(
         (!terrain.is_ocean(i as CellId) && !coarse_terrain.is_ocean(k)).then_some(k as usize)
     });
     fine.land.fill_lakes(&fine.geo, terrain, &fine.drainage);
+    fine.salt.copy_from(&coarse.salt, |i| {
+        let k = owner[i];
+        (terrain.is_ocean(i as CellId) == coarse_terrain.is_ocean(k)).then_some(k as usize)
+    });
+    fine.move_salt(planet, terrain, LAKE_AGE * GEOLOGIC_YEAR);
     // Carry the last simulated year over too, so yearly statistics and
     // climate zones are available from the start.
     if let Some(year) = &coarse.stats.last_year {
@@ -1345,6 +1508,9 @@ impl Climate {
         self.geo = Geometry::new(grid, radius);
         self.land
             .resize(grid, &self.geo, terrain, &self.drainage, growth);
+        self.salt.resize(growth);
+        // Calls for a new map of the tides at the next step.
+        self.tides = Tides::default();
     }
 }
 

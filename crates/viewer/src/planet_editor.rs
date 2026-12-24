@@ -4,8 +4,9 @@
 use eframe::egui::{self, RichText};
 
 use dirtbox_core::consts::{EARTH_GRAVITY, SOLAR_LUMINOSITY};
+use dirtbox_planet::moons::LUNA_DISTANCE;
 use dirtbox_planet::stars::{ANOXYGENIC_RED_LIMIT_NM, OXYGENIC_RED_LIMIT_NM};
-use dirtbox_planet::{Arrangement, Companion, PlanetParams, Star};
+use dirtbox_planet::{Arrangement, Companion, Moon, PlanetParams, Star};
 
 /// Star types offered as one-click starting points: (label, mass M☉, activity).
 const STAR_TYPES: [(&str, f64, f64); 5] = [
@@ -221,6 +222,9 @@ pub fn planet_editor(ui: &mut egui::Ui, p: &mut PlanetParams, earth_flux: f64) -
         },
     );
 
+    heading(ui, "Moons and tides");
+    changed |= moon_controls(ui, p);
+
     heading(ui, "Size");
     changed |= ui
         .add(slider(&mut p.body.radius_km, 1_000.0..=20_000.0, "radius", " km").logarithmic(true))
@@ -251,6 +255,23 @@ pub fn planet_editor(ui: &mut egui::Ui, p: &mut PlanetParams, earth_flux: f64) -
             .small()
             .color(ui.visuals().warn_fg_color),
         );
+    }
+
+    heading(ui, "Sea");
+    let mut salt = p.terrain.ocean_salinity * 1e3;
+    if ui
+        .add(
+            egui::Slider::new(&mut salt, 0.0..=250.0)
+                .logarithmic(true)
+                .smallest_positive(0.1)
+                .text("salt")
+                .suffix(" g/kg"),
+        )
+        .on_hover_text("Earth's sea has 35 g of salt per kg. Saltier water freezes later and evaporates more slowly. Moving this resets every sea.")
+        .changed()
+    {
+        p.terrain.ocean_salinity = salt / 1e3;
+        changed = true;
     }
 
     heading(ui, "Atmosphere (partial pressures)");
@@ -302,6 +323,84 @@ pub fn planet_editor(ui: &mut egui::Ui, p: &mut PlanetParams, earth_flux: f64) -
         ),
     );
     changed
+}
+
+/// Moons, and what they do to the sea.
+fn moon_controls(ui: &mut egui::Ui, p: &mut PlanetParams) -> bool {
+    let mut changed = false;
+    let (nearest, farthest) = p.moon_range_km();
+    let day = 86_400.0;
+    let mut gone = None;
+    for k in 0..p.moons.len() {
+        ui.push_id(k, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!("Moon {}", k + 1));
+                if ui.small_button("Remove").clicked() {
+                    gone = Some(k);
+                }
+            });
+            let moon = &mut p.moons[k];
+            changed |= ui
+                .add(slider(&mut moon.mass, 0.001..=10.0, "mass", "× the Moon").logarithmic(true))
+                .changed();
+            changed |= ui
+                .add(
+                    slider(&mut moon.distance_km, 5_000.0..=2_000_000.0, "distance", " km")
+                        .logarithmic(true),
+                )
+                .on_hover_text("Earth's Moon is 384,400 km away. Half as far makes tides eight times as high.")
+                .changed();
+            let moon = p.moons[k];
+            if moon.distance_km < nearest {
+                warn(ui, format!("Torn apart: this planet's pull breaks up any moon closer than {} km. It raises no tides.", km(nearest)));
+            } else if moon.distance_km > farthest {
+                warn(ui, format!("Lost: beyond {} km the star pulls moons away. It raises no tides.", km(farthest)));
+            } else {
+                note(ui, format!("Circles in {:.1} Earth days", moon.period(p) / day));
+            }
+        });
+    }
+    if let Some(k) = gone {
+        p.moons.remove(k);
+        changed = true;
+    }
+    if p.moons.len() < 4 && ui.button("Add a moon").clicked() {
+        // Earth's own distance where it fits, or the middle of the room there is.
+        let distance_km = if (nearest..farthest).contains(&LUNA_DISTANCE) {
+            LUNA_DISTANCE
+        } else {
+            (nearest * farthest).sqrt()
+        };
+        p.moons.push(Moon {
+            mass: 1.0,
+            distance_km,
+        });
+        changed = true;
+    }
+    let tides = p.tides();
+    note(
+        ui,
+        if tides.period > 0.0 {
+            format!(
+                "The open sea rises and falls {:.2} m at spring tides and {:.2} m at neap tides, every {:.1} hours. Coasts multiply that.",
+                tides.spring,
+                tides.neap,
+                tides.period / 3600.0
+            )
+        } else {
+            "No tides: nothing moves across this sky to pull at the sea.".into()
+        },
+    );
+    changed
+}
+
+fn km(x: f64) -> String {
+    crate::overlay::group(x as f32)
+}
+
+fn warn(ui: &mut egui::Ui, text: String) {
+    let colour = ui.visuals().warn_fg_color;
+    ui.label(RichText::new(text).small().color(colour));
 }
 
 fn slider<'a>(

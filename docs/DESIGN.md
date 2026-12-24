@@ -5,10 +5,11 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.8**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.9**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
 > (multicellularity and producers), 4 (motile bodies and metabolism) and G
-> (geology and plate tectonics) are done. Phase W (water) is next.
+> (geology and plate tectonics) are done. Phase W (water) is under way: stage
+> W1, water in the landscape, is done (§4.10.1).
 
 ---
 
@@ -404,15 +405,14 @@ replay exactly.
 - Grids below ~5,000 cells resolve plate edges poorly, so their plates are
   sluggish and sometimes lock.
 - Two continents that collide weld by whole cells, so crust can jump by one.
-- Left out: evaporite rock (needs salt, W), hillslope creep and glacial
-  erosion (W), soil depth and texture (W), quake and tsunami damage (Phase 8).
+- Left out: evaporite rock as part of the crust (W1 only counts its salt),
+  hillslope creep and glacial erosion, soil texture, quake and tsunami damage
+  (Phase 8).
 - Living things stay on their world cell while the continent under them
   drifts. At real speeds that takes a very long time to matter; Phase 6 needs
   life to ride along.
-- Land gets too much rain (runoff 600–850 mm a year against Earth's ~250).
-  W's soils, groundwater and mixed surfaces should address the cause.
 
-### 4.10 Water: where it is, what shapes it, how life lives with it (plan)
+### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 built)
 
 Water decides where life can be more often than anything else. The aim:
 - every store of water is real and conserved;
@@ -420,9 +420,9 @@ Water decides where life can be more often than anything else. The aim:
   put them, never painted on;
 - plants and animals pay real costs to get water, keep it, and live in it.
 
-**What Phase 1 built, and what this replaces.** Water is conserved exactly
-across air, snow, sea ice, soil and one ocean reservoir. Shortcuts that this
-plan removes (principle 9):
+**What Phase 1 built, and what this replaces.** Water was conserved exactly
+across air, snow, sea ice, soil and one ocean reservoir. W1 (§4.10.1) removed
+its shortcuts (principle 9), except that animals still have no body water:
 - Each cell's soil holds 150 kg/m² of water, whatever its soil.
 - Snow beyond 20 m of water equivalent "flows away as glacier ice" at once.
 - Runoff reaches the sea within a day, so there is no river storage, no
@@ -475,7 +475,7 @@ decided by its own relief. This is the TOPMODEL idea (Beven & Kirkby 1979).
 - **Wetlands** are the share of the cell whose wetness index puts the water
   table at the surface, given the cell's mean water-table depth.
 - **Rivers** have a length along the drainage network. Width follows
-  discharge, about 4·Q^0.5 m (Leopold & Maddock 1953), and depth and speed
+  discharge, about 7·Q^0.5 m (Moody & Troutman 2002), and depth and speed
   follow the same hydraulic geometry.
 - **The energy balance and evaporation mix the cell's surfaces:** open
   water, wetland, ice, bare ground and canopy. A lake-dotted cell stays
@@ -715,11 +715,101 @@ Order:
 
 | Stage | Builds | Exit checks |
 |---|---|---|
-| **W1 Water in the landscape** (climate) | Sub-cell relief; two-layer soil and groundwater with lateral flow and springs; river storage and travel time; lakes with volume, spill and salt; wetland shares; glaciers with flow and calving (replacing the snow cap); permafrost; salt budgets; mixed surfaces in the energy balance; moons and tides | Water and salt conserved exactly. In a dry rain-shadow basin a salt lake or salt flat forms, while a wet one overflows fresh. Flat wet lowlands and tundra are rich in wetland. Glaciers advance in cold, wet mountains and retreat when warmed. Only rivers fed by groundwater flow in the dry season. Earth's reservoirs come out in the right proportions |
+| **W1 Water in the landscape** ✓ (climate) | Sub-cell relief; two-layer soil and groundwater with lateral flow and springs; river storage and travel time; lakes with volume, spill and salt; wetland shares; glaciers with flow and calving (replacing the snow cap); permafrost; salt budgets; mixed surfaces in the energy balance; moons and tides | Water and salt conserved exactly. In a dry rain-shadow basin a salt lake or salt flat forms, while a wet one overflows fresh. Flat wet lowlands and tundra are rich in wetland. Glaciers advance in cold, wet mountains and retreat when warmed. Only rivers fed by groundwater flow in the dry season. Earth's reservoirs come out in the right proportions |
 | **W2 Water chemistry** (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
 | **W3 Plants and water** (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
 | **W4 Animals and water** (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
 | **W5 Water on the living surface** (with Z and Phase 5) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
+
+### 4.10.1 As built in stage W1
+
+`crates/climate` holds the water: `land.rs` (soils to lakes), `ice.rs`,
+`salt.rs` and `tides.rs`. Moons live in `crates/planet/src/moons.rs`.
+
+- **Sub-cell ground.** A cell's heights spread evenly between its lowest and
+  highest ground. That spread grows with the relief its erosion rate implies
+  (Montgomery & Brandon 2002). Soil is thin where erosion is fast (Heimsath
+  et al. 1997).
+- **Soil** has a topsoil and a subsoil. New water passes through each in
+  proportion to (wetness)², and what passes both recharges the groundwater.
+- **Groundwater** drains to streams the more slowly the deeper its table lies
+  (TOPMODEL), which feeds about half of all river flow. It also creeps between
+  cells and comes up as springs. The wetland share follows the table's depth.
+- **Rivers** run along the lowest ground of their cells. They store water and
+  move it by Manning's law through channels whose width follows discharge, at
+  about 1.5 m/s.
+- **Lakes** fill the terrain's closed hollows. Volume sets level, level sets
+  area, and water above the rim spills. New worlds start with each lake at the
+  level where inflow and evaporation balance.
+- **Snow** lies on three height bands per cell, so peaks keep it longest.
+- **Glaciers** are snow that outlasts its summers. They cover the high bands
+  first and reach down until melting balances snowfall. Ice flows between cells
+  by Glen's law, calves into the sea, raises the ground and so cools itself.
+  This replaced the 20 m snow cap.
+- **Frost** goes down in winter and thaws from the top (Stefan's law), slowed
+  by snow. Where it lasts through summer it is permafrost. Water can't drain
+  through it, so wherever the thawed soil is full, bog forms.
+- **Salt** comes from rock and sea spray. It leaves with the water, stays
+  behind when lakes evaporate, crusts out above 260 g/kg and is slowly buried
+  in lake mud.
+  - Each separate sea has its own salt, with a surface that rain, rivers and
+    melting freshen and evaporation and freezing make saltier.
+  - Small seas trade water with the largest through straits too narrow for the
+    map.
+  - Salt slows evaporation from brine and lowers the freezing point.
+  - A sea arm that is cut off keeps its water and becomes a salt lake.
+- **Tides** come from moons and stars. They grow as the water shoals, swell on
+  shelves near a quarter of their wavelength wide, crowd into bays, and are
+  weak in small seas. Each coast cell has a spring range and a share of tidal
+  flats. A moon too close or too far is lost, and raises no tide.
+- **Two clocks.** Water runs in planet time. Ice and salt take thousands of
+  years to respond, so they run on the geologic clock with the balance of the
+  last year. The water that a growing ice sheet needs comes out of the sea.
+
+The old land was too wet. The causes were in the air as well as in the soil:
+- vapour crossed mountains as if they weren't there;
+- storms stirred the calm tropics as hard as the mid-latitudes;
+- one rain belt served every longitude, so there were no monsoons;
+- heat from rain stayed where it fell.
+
+Each was modelled better, and weathering was recalibrated on the drier land.
+
+Modern Earths at 10k cells (six seeds unless noted), against the real one:
+
+| | Dirtbox | Earth |
+|---|---|---|
+| Rain on land; runoff, mm a year | 550–700; 275–360 | ~800; ~300 |
+| Sea; glaciers; groundwater, million km³ (three seeds, 5,800 cells) | 1,336; 17; 22 | 1,338; 24; 23 |
+| Soil water; vapour, thousand km³ (same) | 18; 12 | 17; 13 |
+| Rivers, thousand km³ (same) | 0.8 | 2.1 |
+| Land under glaciers; permafrost | 7–13%; 12–36% | 10%; 11–17% |
+| Wetland | 3–8% | ~6% |
+| Lakes, share of land | 1–9% | ~2–3% |
+| Sea surface salinity, g/kg | 32–36 | 32–37 |
+| Spring tide on a typical coast, m | ~2 | ~2 |
+
+**Exit checks**, all tested (`crates/sim/tests/phase_w1_exit.rs` and unit
+tests beside the code): water and salt are conserved exactly, even as the sea
+falls 1,500 m; a bowl in the subtropical desert holds a salt lake while one
+under the equatorial rains overflows fresh; tundra and wet lowlands are the
+richest in wetland; glaciers grow in the cold and vanish under 8 × CO₂; rivers
+fed by groundwater keep ~60% of their mean flow at their lowest, others ~12%;
+the reservoirs come out in Earth's proportions.
+
+**Known limits**
+- **Floodplains** are left out: rivers never leave their banks. W3 needs them
+  for swamps. Together with streams too small for the map, they are why rivers
+  hold less than half of Earth's.
+- Freezing lakes and soil give off no heat, and lakes grow no ice cover yet
+  (W2 needs lake ice).
+- **Inland seas are too big on some worlds.** Colliding plates cut off deep
+  basins, so lake volume varies from Earth's to 50 times that. Their beds
+  should fill with sediment faster.
+- Permafrost reaches too far on worlds whose land lies near the poles, since
+  those worlds run 2–4 K colder than Earth.
+- Sea spray falls evenly with the rain, wherever it falls.
+- Fog, karst, fjords, deltas and glacial erosion are still to come.
+- Shelves of ice floating on the sea are not modelled: ice calves at the shore.
 
 ---
 
@@ -1497,7 +1587,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
-| **W. Water** (after G, before 5) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
+| **W. Water** (after G, before 5; W1 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
@@ -1558,3 +1648,6 @@ negative pools), headless scenario tests, and benchmarks.
 | 19 | Moving crust | Rock lives on parcels fixed to each plate's own frame, so drift never blurs or loses it, instead of advecting fields across the grid |
 | 20 | Plates keep moving because slabs last | Correct heat accounting stalled the plates. The missing mechanism was the flow driven by slabs sinking through the lower mantle, so that was added rather than a minimum speed |
 | 21 | Evaporation solved with temperature | Evaporation used the temperature at the start of each step, so hot wet land overshot and could hold a planet in a false 120 °C state. The two are now solved together. Condensation heat got its own store aloft for the same reason |
+| 22 | Slow water on the geologic clock | Ice sheets and salt take 10³–10⁸ years to respond. They advance on the geologic clock, using the mean flows of the last year, while the weather runs in planet time. What the extra years take comes out of the sea or the rock, so the ledgers stay exact |
+| 23 | New worlds start in balance | Lakes start at the level where inflow meets evaporation, holding the salt of 50,000 years; rivers start flowing; ice sheets grow at 10,000 × while the climate settles |
+| 24 | Lost moons stay in the editor | A moon outside the stable range raises no tides and the editor says why, instead of refusing the planet. Dragging the orbit slider would otherwise be blocked by a moon |

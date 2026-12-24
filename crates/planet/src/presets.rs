@@ -1,5 +1,6 @@
 //! Ready-made worlds (design §11.1). Every value can be edited afterwards.
 
+use crate::moons::Moon;
 use crate::params::{
     Atmosphere, Body, Interior, Orbit, PlanetParams, Rotation, Star, TerrainParams,
 };
@@ -85,6 +86,7 @@ impl Preset {
         let earth = PlanetParams {
             star: Star::sun(),
             companion: None,
+            moons: vec![Moon::luna()],
             orbit: Orbit {
                 semi_major_axis: 1.000_001,
                 eccentricity: 0.0167,
@@ -111,6 +113,7 @@ impl Preset {
                 continent_scale: 1.0,
                 max_elevation: 6_500.0,
                 ocean_depth: 4_000.0,
+                ocean_salinity: 0.035,
                 roughness: 0.5,
                 tectonic_activity: 1.0,
             },
@@ -125,6 +128,11 @@ impl Preset {
                     activity: 0.5,
                     ..earth.star
                 },
+                // The Moon formed close by and has been drifting away since.
+                moons: vec![Moon {
+                    mass: 1.0,
+                    distance_km: 290_000.0,
+                }],
                 rotation: Rotation {
                     sidereal_day_hours: 15.0,
                     ..earth.rotation
@@ -149,6 +157,8 @@ impl Preset {
                 ..earth
             },
             Preset::ColdDesert => PlanetParams {
+                // Like Mars, whose two moons are too small to raise a tide.
+                moons: Vec::new(),
                 orbit: Orbit {
                     semi_major_axis: 1.524,
                     eccentricity: 0.093,
@@ -179,6 +189,7 @@ impl Preset {
                 ..earth
             },
             Preset::TidallyLocked => PlanetParams {
+                moons: Vec::new(),
                 // Red dwarfs stay magnetically active (flaring) for billions
                 // of years.
                 star: Star {

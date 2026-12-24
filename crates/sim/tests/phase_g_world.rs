@@ -77,39 +77,54 @@ fn carbon_moves_between_rock_and_air_and_none_is_lost() {
     assert!(drift < 1e-10, "{drift:e}");
 }
 
+/// CO₂ (bar) and total erosion of a world 4 Myr on, with or without a new
+/// mountain range.
+fn after_a_range(seed: u64, raised: bool) -> (f64, f64) {
+    let mut w = earth(seed, true);
+    if raised {
+        let centre = w.state().grid.position(inland(&w));
+        w.apply_brush(&Brush {
+            mode: BrushMode::Raise,
+            centre,
+            radius: 0.35,
+            amount: 3_000.0,
+        });
+    }
+    w.jump_geology(2.0, &mut |_| {});
+    // The climate has settled on the new ground; now find the balance.
+    w.jump_geology(2.0, &mut |_| {});
+    let s = w.state();
+    let erosion = s
+        .grid
+        .cells()
+        .filter(|&c| !s.terrain.is_ocean(c))
+        .map(|c| s.terrain.erosion[c as usize] * s.grid.area(c))
+        .sum();
+    (s.planet().atmosphere.co2, erosion)
+}
+
 #[test]
 fn a_new_mountain_range_draws_down_co2() {
-    let mut flat = earth(2, true);
-    let mut steep = earth(2, true);
-    let centre = {
-        let c = inland(&steep);
-        steep.state().grid.position(c)
-    };
-    steep.apply_brush(&Brush {
-        mode: BrushMode::Raise,
-        centre,
-        radius: 0.35,
-        amount: 3_000.0,
+    // In 4 Myr the plates of any one world wander their own way (and its
+    // volcanoes with them), so this takes the mean over four.
+    let ratios: Vec<(f64, f64)> = std::thread::scope(|sc| {
+        let worlds: Vec<_> = (2..6)
+            .map(|seed| {
+                sc.spawn(move || {
+                    let (flat, steep) = (after_a_range(seed, false), after_a_range(seed, true));
+                    (steep.0 / flat.0, steep.1 / flat.1)
+                })
+            })
+            .collect();
+        worlds.into_iter().map(|w| w.join().unwrap()).collect()
     });
-    let mut co2 = Vec::new();
-    let mut erosion = Vec::new();
-    for w in [&mut flat, &mut steep] {
-        w.jump_geology(2.0, &mut |_| {});
-        // The climate has settled on the new ground; now find the balance.
-        w.jump_geology(2.0, &mut |_| {});
-        let s = w.state();
-        co2.push(s.planet().atmosphere.co2);
-        erosion.push(
-            s.grid
-                .cells()
-                .filter(|&c| !s.terrain.is_ocean(c))
-                .map(|c| s.terrain.erosion[c as usize] * s.grid.area(c))
-                .sum::<f64>(),
-        );
-    }
-    eprintln!("CO₂ {co2:?} bar, erosion {erosion:?}: flat, with a range");
-    assert!(erosion[1] > 1.1 * erosion[0], "{erosion:?}");
-    assert!(co2[1] < 0.9 * co2[0], "{co2:?}");
+    let mean = |f: fn(&(f64, f64)) -> f64| {
+        (ratios.iter().map(|r| f(r).ln()).sum::<f64>() / ratios.len() as f64).exp()
+    };
+    let (co2, erosion) = (mean(|r| r.0), mean(|r| r.1));
+    eprintln!("With a range: {co2:.2} × the CO₂, {erosion:.2} × the erosion {ratios:?}");
+    assert!(erosion > 1.1, "{ratios:?}");
+    assert!(co2 < 0.8, "{ratios:?}");
 }
 
 #[test]

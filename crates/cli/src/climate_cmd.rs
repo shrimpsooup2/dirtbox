@@ -121,6 +121,36 @@ pub fn run(cfg: ClimateRun) -> Result<(), String> {
     println!("  water budget drift: {water_drift:.2e} (relative)");
 
     println!();
+    println!("  Where the water is (km³):");
+    for (name, kg) in climate.reservoirs(&terrain).named() {
+        println!("    {name:<12} {:>16.0}", kg / 1e12);
+    }
+    let salt = &climate.salt;
+    for (k, sea) in salt.seas.iter().enumerate() {
+        println!(
+            "  Sea {}: {:.1} million km³ at {:.1} g/kg of salt",
+            k + 1,
+            sea.water / 1.025e18,
+            sea.salinity() * 1e3
+        );
+    }
+    let tides = planet.tides();
+    let coasts: Vec<f64> = (0..grid.cell_count())
+        .filter(|&i| !terrain.is_ocean(i as u32) && climate.coasts.range[i] > 0.0)
+        .map(|i| climate.coasts.range[i])
+        .collect();
+    if coasts.is_empty() {
+        println!("  No tides");
+    } else {
+        println!(
+            "  Tides every {:.1} h: {:.1} m at the average coast, {:.1} m at the highest",
+            tides.period / 3600.0,
+            coasts.iter().sum::<f64>() / coasts.len() as f64,
+            coasts.iter().copied().fold(0.0, f64::max)
+        );
+    }
+
+    println!();
     println!("  Current state by latitude:");
     println!(
         "  {:>9}  {:>7} {:>7} {:>6} {:>6} {:>8} {:>8} {:>7}",

@@ -4,6 +4,7 @@ use dirtbox_core::consts::{
     AU, BAR, EARTH_GRAVITY, EARTH_RADIUS, G, SOLAR_LUMINOSITY, SOLAR_MASS, SOLAR_TEMPERATURE,
 };
 
+use crate::moons::{LUNA_MASS, Moon};
 use crate::stars::{Arrangement, Companion};
 
 /// The Sun's radius, m.
@@ -181,6 +182,8 @@ pub struct TerrainParams {
     pub max_elevation: f64,
     /// Typical ocean depth on an Earth-gravity world, m. Scaled by 1/g.
     pub ocean_depth: f64,
+    /// Salt in the sea as the world begins, kg per kg of sea water.
+    pub ocean_salinity: f64,
     /// 0–1: how rugged the land is.
     pub roughness: f64,
     /// Strength of volcanism, 1 = Earth today. Scales CO₂ outgassing and the
@@ -222,6 +225,8 @@ pub struct PlanetParams {
     /// A second star: a close partner the planet circles along with the
     /// primary, or a distant companion that lights the planet's sky.
     pub companion: Option<Companion>,
+    /// Moons, which raise tides. The planet keeps only those on stable orbits.
+    pub moons: Vec<Moon>,
     pub orbit: Orbit,
     pub rotation: Rotation,
     pub body: Body,
@@ -248,6 +253,12 @@ impl PlanetParams {
         if let Some(c) = &self.companion {
             c.validate(self)?;
         }
+        check(
+            self.moons
+                .iter()
+                .all(|m| m.mass > 0.0 && m.mass * LUNA_MASS < 0.2 * self.body.mass()),
+            "a moon must weigh less than a fifth of its planet",
+        )?;
         check(
             self.orbit.semi_major_axis > 0.005,
             "orbit must be wider than 0.005 AU",
@@ -286,6 +297,10 @@ impl PlanetParams {
         check(
             (0.0..=1.0).contains(&self.terrain.ocean_fraction),
             "ocean fraction must be 0–1",
+        )?;
+        check(
+            (0.0..=0.26).contains(&self.terrain.ocean_salinity),
+            "the sea holds at most 260 g of salt per kg",
         )?;
         let i = &self.interior;
         check(

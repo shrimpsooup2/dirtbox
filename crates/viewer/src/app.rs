@@ -611,6 +611,49 @@ impl DirtboxApp {
                     );
                 });
         }
+        self.water_section(ui);
+    }
+
+    /// Where the planet's water is, and the tides.
+    fn water_section(&self, ui: &mut egui::Ui) {
+        let Some(l) = &self.loaded else { return };
+        ui.add_space(8.0);
+        section(ui, "Water");
+        let state = l.world.state();
+        let c = &state.climate;
+        egui::Grid::new("water")
+            .num_columns(2)
+            .spacing([12.0, 2.0])
+            .show(ui, |ui| {
+                for (name, kg) in c.reservoirs(&state.terrain).named() {
+                    let km3 = kg / 1e12;
+                    let text = if km3 >= 1e6 {
+                        format!("{} million km³", overlay::significant((km3 / 1e6) as f32))
+                    } else {
+                        format!("{} km³", overlay::group(km3 as f32))
+                    };
+                    row(ui, name, text);
+                }
+                if let Some(sea) = c
+                    .salt
+                    .seas
+                    .iter()
+                    .max_by(|a, b| a.water.total_cmp(&b.water))
+                {
+                    row(ui, "Sea salt", salt_text(sea.salinity()));
+                }
+                let tides = state.planet().tides();
+                if tides.period > 0.0 {
+                    let highest = c.coasts.range.iter().copied().fold(0.0, f64::max);
+                    row(
+                        ui,
+                        "Tides",
+                        format!("every {:.1} h, up to {highest:.1} m", tides.period / 3600.0),
+                    );
+                } else {
+                    row(ui, "Tides", "none".into());
+                }
+            });
     }
 
     fn plants_section(&mut self, ui: &mut egui::Ui) {
@@ -1951,6 +1994,118 @@ impl eframe::App for DirtboxApp {
     }
 }
 
+fn salt_text(salinity: f64) -> String {
+    format!(
+        "{} g/kg ({})",
+        overlay::significant((salinity * 1e3) as f32),
+        match salinity {
+            s if s < 0.5e-3 => "fresh",
+            s if s < 0.03 => "brackish",
+            s if s < 0.05 => "salty",
+            _ => "brine",
+        }
+    )
+}
+
+/// The inspector's rows about the water of a land cell.
+fn water_rows(ui: &mut egui::Ui, c: &dirtbox_climate::Climate, i: usize) {
+    let land = &c.land;
+    let year = c.stats.last_year.as_ref();
+    if let Some(year) = year {
+        let mm = |rate: f64| overlay::group((rate * 3.155_76e7) as f32);
+        row(
+            ui,
+            "Water in a year",
+            format!(
+                "{} mm falls, {} dries, {} runs off",
+                overlay::group(year.annual_precipitation(i) as f32),
+                mm(land.annual_evaporation(i)),
+                mm(land.annual_runoff(i))
+            ),
+        );
+    }
+    row(
+        ui,
+        "Soil water",
+        format!("{:.0}%", land.soil_wetness(i) * 100.0),
+    );
+    row(
+        ui,
+        "Groundwater",
+        format!(
+            "{} m down",
+            overlay::significant(land.water_table[i] as f32)
+        ),
+    );
+    if land.discharge[i] > 1.0 {
+        row(
+            ui,
+            "River",
+            format!("{} m³/s", overlay::group(land.discharge[i] as f32)),
+        );
+    }
+    if land.lake_share[i] > 1e-3 {
+        row(
+            ui,
+            "Lakes",
+            format!(
+                "{:.1}% of the land, {} m deep",
+                land.lake_share[i] * 100.0,
+                overlay::significant(land.lake_depth(c.geometry(), i) as f32)
+            ),
+        );
+        row(ui, "Lake salt", salt_text(c.salt.lake_salinity[i]));
+    }
+    let crust = c.salt.crust(land.lake[i], i) / c.geometry().area[i];
+    if crust > 1.0 {
+        // Rock salt weighs 2,160 kg a cubic metre.
+        row(
+            ui,
+            "Salt flat",
+            format!("{} mm of salt", overlay::significant((crust / 2.16) as f32)),
+        );
+    }
+    if land.wetland[i] > 5e-3 {
+        row(
+            ui,
+            "Bogs and marshes",
+            format!("{:.1}% of the land", land.wetland[i] * 100.0),
+        );
+    }
+    if c.glaciers.share(i) > 5e-3 {
+        row(
+            ui,
+            "Glaciers",
+            format!(
+                "{:.0}% of the land, {} m thick",
+                c.glaciers.share(i) * 100.0,
+                overlay::significant(c.glaciers.thickness(i) as f32)
+            ),
+        );
+    }
+    if land.frost[i] > 0.0 {
+        let (frost, thaw) = (land.frost[i] as f32, land.thaw[i] as f32);
+        let kind = if land.permafrost(i) {
+            "Permafrost"
+        } else {
+            "Frozen ground"
+        };
+        row(
+            ui,
+            kind,
+            if thaw > 0.05 {
+                format!(
+                    "{} to {} m down, thawed above",
+                    overlay::significant(thaw),
+                    overlay::significant(frost)
+                )
+            } else {
+                format!("{} m deep", overlay::significant(frost))
+            },
+        );
+    }
+}
+
 fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId, pinned: bool) {
     let state = l.world.state();
     let i = cell as usize;
@@ -1966,6 +2121,8 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
         }
     } else if c.land.lake_share[i] > 0.5 {
         "Lake"
+    } else if c.glaciers.share(i) > 0.5 {
+        "Glacier"
     } else if c.snow(i) > 100.0 {
         "Snow-covered land"
     } else {
@@ -2025,18 +2182,25 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                 if c.snow(i) > 1.0 {
                     row(ui, "Snow", format!("{:.0} cm water", c.snow(i) / 10.0));
                 }
+                water_rows(ui, c, i);
+            } else {
+                row(ui, "Salt", salt_text(c.salt.sea_surface(i)));
+            }
+            if c.coasts.range[i] > 0.05 {
+                let flats = c.coasts.flats[i];
                 row(
                     ui,
-                    "Soil water",
-                    format!("{:.0}%", c.land.soil_wetness(i) * 100.0),
+                    "Tides",
+                    if flats > 0.001 {
+                        format!(
+                            "{:.1} m at most, baring {:.1}% of the land",
+                            c.coasts.range[i],
+                            flats * 100.0
+                        )
+                    } else {
+                        format!("{:.1} m at most", c.coasts.range[i])
+                    },
                 );
-                if c.land.discharge[i] > 1.0 {
-                    row(
-                        ui,
-                        "River",
-                        format!("{} m³/s", overlay::group(c.land.discharge[i] as f32)),
-                    );
-                }
             }
             geology::crust_rows(ui, state, cell);
             if t.vents[i] > 0.0 {

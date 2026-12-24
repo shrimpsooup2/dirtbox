@@ -86,12 +86,15 @@ const SNOW_DENSITY: f64 = 300.0;
 const GROUND_WATER: f64 = 300.0;
 /// Frost this deep shuts off the groundwater below it, m.
 const SEALING_FROST: f64 = 0.5;
+/// Deepest that one winter freezes the ground, m.
+const SEASONAL_FROST: f64 = 3.0;
 /// Rain and meltwater that frozen ground still takes in.
 const FROZEN_INTAKE: f64 = 0.15;
 
 // --- Rivers -------------------------------------------------------------------
-/// River width, m, is this times √(discharge in m³/s) (Leopold & Maddock 1953).
-const RIVER_WIDTH: f64 = 4.0;
+/// River width, m, is this times √(discharge in m³/s), fitted to rivers of all
+/// sizes (Moody & Troutman 2002).
+const RIVER_WIDTH: f64 = 7.2;
 /// Roughness of river beds (Manning's n), s m^(-1/3).
 const RIVER_ROUGHNESS: f64 = 0.035;
 /// Length of a river over the straight line between its ends.
@@ -154,11 +157,14 @@ pub struct LandWater {
     /// Water on its way to the channels since they were last routed, kg m⁻².
     to_rivers: Vec<f64>,
     /// Running yearly means, kg m⁻² s⁻¹: water leaving the ground for the
-    /// rivers, the part of it that groundwater supplies, and what an open lake
-    /// would lose (evaporation less rain).
+    /// rivers, the part of it that groundwater supplies, what an open lake
+    /// would lose (evaporation less rain), and what did evaporate.
     runoff: Vec<f64>,
     baseflow: Vec<f64>,
     lake_loss: Vec<f64>,
+    evaporated: Vec<f64>,
+    /// Running yearly mean of `discharge`, m³ s⁻¹.
+    mean_discharge: Vec<f64>,
     /// Planet time those means cover so far, s.
     covered: f64,
 }
@@ -203,6 +209,17 @@ impl Landform {
             })
             .collect();
         let relief: Vec<f64> = (0..n).map(|i| terrain.local_relief(i)).collect();
+        // Relief grows with the square root of the window's width.
+        let spread: Vec<f64> = (0..n)
+            .map(|i| (relief[i] * (geo.area[i].sqrt() / 10e3).sqrt()).max(1.0))
+            .collect();
+        // Rivers run along the lowest ground of each cell, and always down.
+        let mut bed = vec![terrain.sea_level(); n];
+        for &c in drainage.order.iter().rev() {
+            let i = c as usize;
+            let below = drainage.receiver[i].map_or(f64::MIN, |r| bed[r as usize]);
+            bed[i] = (elev[i] - 0.5 * spread[i]).max(below);
+        }
         let mut river_length = vec![0.0; n];
         let mut river_shape = vec![0.0; n];
         for &c in &drainage.order {
@@ -211,9 +228,9 @@ impl Landform {
             let distance = drainage.receiver[i]
                 .and_then(|r| {
                     let k = geo.edges(i).find(|&k| geo.neighbour[k] == r as usize)?;
-                    Some((geo.edge_length[k] / geo.conductance[k], elev[r as usize]))
+                    Some((geo.edge_length[k] / geo.conductance[k], bed[r as usize]))
                 })
-                .map(|(d, below)| (d, (elev[i] - below.max(terrain.sea_level())) / d));
+                .map(|(d, below)| (d, (bed[i] - below) / d));
             let (straight, slope) = distance.unwrap_or((geo.area[i].sqrt(), 0.0));
             river_length[i] = straight * SINUOSITY;
             let slope = (slope / SINUOSITY).max(LEAST_SLOPE);
@@ -256,10 +273,7 @@ impl Landform {
                 .collect(),
             // Hillsides rise over about 2.5 km for the relief of a 10 km window.
             drainage: relief.iter().map(|r| FULL_DRAINAGE * r / 2_500.0).collect(),
-            // Relief grows with the square root of the window's width.
-            spread: (0..n)
-                .map(|i| (relief[i] * (geo.area[i].sqrt() / 10e3).sqrt()).max(1.0))
-                .collect(),
+            spread,
             river_length,
             river_shape,
             hollow,
@@ -360,6 +374,8 @@ impl LandWater {
             runoff: vec![0.0; n],
             baseflow: vec![0.0; n],
             lake_loss: vec![0.0; n],
+            evaporated: vec![0.0; n],
+            mean_discharge: vec![0.0; n],
             covered: 0.0,
         };
         water.map_wetlands(terrain);
@@ -475,6 +491,18 @@ impl LandWater {
         self.runoff[i]
     }
 
+    /// Mean discharge of a cell's river over about the last year, m³ s⁻¹.
+    pub fn annual_discharge(&self, i: usize) -> f64 {
+        self.mean_discharge[i]
+    }
+
+    /// The cells of the hollow that a cell lies in, if any; the first is the
+    /// one beside the outlet.
+    pub fn lake_cells(&self, i: usize) -> Option<&[CellId]> {
+        let hollow = self.form.hollows.get(self.form.hollow[i] as usize)?;
+        Some(&hollow.cells)
+    }
+
     /// The part of [`annual_runoff`](Self::annual_runoff) that groundwater supplied.
     pub fn annual_baseflow(&self, i: usize) -> f64 {
         self.baseflow[i]
@@ -482,7 +510,16 @@ impl LandWater {
 
     /// What each store of a cell gives up to air that would take `potential`
     /// (kg m⁻² s⁻¹) from open water, under a canopy of `leaves` (m² per m²).
-    pub fn drying(&self, geo: &Geometry, i: usize, potential: f64, leaves: f64, dt: f64) -> Drying {
+    /// Lakes give up `brine` times what fresh water would.
+    pub fn drying(
+        &self,
+        geo: &Geometry,
+        i: usize,
+        potential: f64,
+        brine: f64,
+        leaves: f64,
+        dt: f64,
+    ) -> Drying {
         let open = self.lake_share[i];
         let marsh = self.wetland[i];
         let dry = (1.0 - open - marsh).max(0.0);
@@ -504,7 +541,7 @@ impl LandWater {
         Drying {
             snow: 0.0,
             // Guard: a lake can't lose more than half its water in a step.
-            lake: (potential * open).min(0.5 * self.lake[i] / (geo.area[i] * dt)),
+            lake: (potential * brine * open).min(0.5 * self.lake[i] / (geo.area[i] * dt)),
             marsh: potential * marsh * (CANOPY_BREATHES + (1.0 - CANOPY_BREATHES) * (1.0 - cover)),
             top: potential * dry * (bare + roots * from_top),
             sub: potential * dry * roots * (1.0 - from_top),
@@ -610,21 +647,37 @@ impl LandWater {
         self.covered
     }
 
-    /// Notes what open water would lose here (evaporation less rain, kg m⁻² s⁻¹).
-    pub fn note_lake_loss(&mut self, i: usize, loss: f64, dt: f64) {
-        self.lake_loss[i] += (loss - self.lake_loss[i]) * dt / self.covered.max(dt);
+    /// Notes what evaporated here, and what open water would have lost
+    /// (evaporation less rain), kg m⁻² s⁻¹.
+    pub fn note_losses(&mut self, i: usize, evaporated: f64, lake: f64, dt: f64) {
+        let blend = dt / self.covered.max(dt);
+        self.evaporated[i] += (evaporated - self.evaporated[i]) * blend;
+        self.lake_loss[i] += (lake - self.lake_loss[i]) * blend;
+    }
+
+    /// Whether the ground is frozen the year round: seasonal frost never
+    /// reaches as deep as `SEASONAL_FROST`.
+    pub fn permafrost(&self, i: usize) -> bool {
+        self.frost[i] > SEASONAL_FROST
+    }
+
+    /// Mean evaporation of about the last year, snow included, kg m⁻² s⁻¹.
+    pub fn annual_evaporation(&self, i: usize) -> f64 {
+        self.evaporated[i]
     }
 
     /// Moves `dt` seconds of water down the rivers, into and out of the lakes,
-    /// and through the aquifers. Returns the water that reached the sea, kg.
+    /// and through the aquifers. Adds the water that reaches each cell of the
+    /// sea to `sea`, kg.
     pub fn route(
         &mut self,
         geo: &Geometry,
         terrain: &Terrain,
         drainage: &Drainage,
         dt: f64,
-    ) -> f64 {
-        let mut sea = self.seep(geo, terrain, dt);
+        sea: &mut [f64],
+    ) {
+        self.seep(geo, terrain, dt, sea);
         let n = self.lake.len();
         let mut arriving = vec![0.0; n];
         for &c in &drainage.order {
@@ -646,20 +699,21 @@ impl LandWater {
                 }
             };
             self.discharge[i] = leaving / dt / WATER;
+            self.mean_discharge[i] +=
+                (self.discharge[i] - self.mean_discharge[i]) * dt / self.covered.max(dt);
             match drainage.receiver[i] {
-                Some(r) if terrain.is_ocean(r) => sea += leaving,
+                Some(r) if terrain.is_ocean(r) => sea[r as usize] += leaving,
                 Some(r) => arriving[r as usize] += leaving,
                 // The lowest point of a world without a sea keeps its water.
                 None => self.lake[i] += leaving,
             }
         }
         self.map_wetlands(terrain);
-        sea
     }
 
     /// Splits `water` (kg) in a channel into what stays and what flows on in
     /// `dt` seconds. A river's flow grows with its cross-section A as
-    /// Q = (A/κ)^1.25 (Manning's law with Leopold & Maddock's widths), solved
+    /// Q = (A/κ)^1.25 (Manning's law with widths that follow √Q), solved
     /// implicitly so that a long step never drains more than there is.
     fn flow(&self, i: usize, water: f64, dt: f64) -> (f64, f64) {
         if water <= 0.0 {
@@ -718,8 +772,8 @@ impl LandWater {
     }
 
     /// Groundwater creeping between cells, from high tables to low ones and
-    /// into the sea. Returns what reached the sea, kg.
-    fn seep(&mut self, geo: &Geometry, terrain: &Terrain, dt: f64) -> f64 {
+    /// into the sea, whose cells gain `sea`, kg.
+    fn seep(&mut self, geo: &Geometry, terrain: &Terrain, dt: f64, sea: &mut [f64]) {
         let ocean = terrain.ocean_mask();
         let n = ocean.len();
         let head: Vec<f64> = (0..n)
@@ -732,7 +786,6 @@ impl LandWater {
             })
             .collect();
         let mut gained = vec![0.0; n]; // kg
-        let mut sea = 0.0;
         for i in 0..n {
             if ocean[i] {
                 continue;
@@ -747,7 +800,7 @@ impl LandWater {
                 let mass = WATER * ease * geo.conductance[e] * (head[i] - head[j]) * dt;
                 gained[i] -= mass;
                 if ocean[j] {
-                    sea += mass;
+                    sea[j] += mass;
                 } else {
                     gained[j] += mass;
                 }
@@ -764,35 +817,35 @@ impl LandWater {
                 self.water_table[i] = 0.0;
             }
         }
-        sea
     }
 
     /// The share of each cell where the water table meets the surface.
     fn map_wetlands(&mut self, terrain: &Terrain) {
         for i in 0..self.wetland.len() {
-            // Over frozen ground, water stands in the thawed layer: the fuller
-            // the soil, the nearer to the surface.
+            // Over frozen ground, water that can't drain stands where the soil
+            // is full. Drier soil holds on to its water, so none stands there.
             let sealed = self.sealed(i);
             if sealed > 0.0 && self.freezing[i] {
                 // Frozen bogs wait for the next thaw as they are.
                 continue;
             }
-            let mut table = self.water_table[i];
+            let mut wet = (-0.5 * TIGHTENING * self.water_table[i]).exp();
             if sealed > 0.0 {
-                let perched = self.thaw[i] * (1.0 - self.soil_wetness(i));
-                table += sealed * (perched.min(table) - table);
+                let full = self.soil_wetness(i).min(1.0).powi(UNEVENNESS);
+                wet += sealed * (full.max(wet) - wet);
             }
             self.wetland[i] = if terrain.ocean_mask()[i] {
                 0.0
             } else {
-                LOW_GROUND * (-0.5 * TIGHTENING * table).exp() * (1.0 - self.lake_share[i])
+                LOW_GROUND * wet * (1.0 - self.lake_share[i])
             };
         }
     }
 
     /// Fills each hollow to the level at which its lake loses as much to the
-    /// air as last year's runoff brings it, or to the rim. A new world's lakes
-    /// start in balance instead of filling for centuries.
+    /// air as last year's runoff brings it, or to the rim, and the rivers to
+    /// match. A new world's lakes start in balance instead of filling for
+    /// centuries.
     pub fn fill_lakes(&mut self, geo: &Geometry, terrain: &Terrain, drainage: &Drainage) {
         let mut arriving = vec![0.0; self.lake.len()]; // kg s⁻¹
         for &c in &drainage.order {
@@ -836,6 +889,13 @@ impl LandWater {
                     self.lake[c as usize] = depth * geo.area[c as usize] * WATER;
                 }
             }
+            // Rivers start with the water they hold at their mean flow.
+            self.mean_discharge[i] = leaving / WATER;
+            self.discharge[i] = self.mean_discharge[i];
+            if h == NONE {
+                let section = self.form.river_shape[i] * self.discharge[i].max(0.0).powf(0.8);
+                self.channel[i] = section * self.form.river_length[i] * WATER;
+            }
             if let Some(r) = drainage.receiver[i] {
                 arriving[r as usize] += leaving;
             }
@@ -858,6 +918,7 @@ impl LandWater {
             self.runoff[i] = coarse.runoff[k];
             self.baseflow[i] = coarse.baseflow[k];
             self.lake_loss[i] = coarse.lake_loss[k];
+            self.evaporated[i] = coarse.evaporated[k];
         }
         self.covered = coarse.covered;
     }
@@ -880,17 +941,20 @@ impl LandWater {
 
     /// Fits the water to changed ground. Land that sank gives all its water to
     /// the sea, and sea floor that rose comes up with its pores full of sea
-    /// water. Returns the water the sea gained, kg.
+    /// water. A hollow cut off from the sea keeps the water in it. Returns the
+    /// water the sea gained, kg, and what each cell kept of it, kg.
     pub fn terrain_changed(
         &mut self,
         grid: &GeodesicGrid,
         geo: &Geometry,
         was_ocean: &[bool],
+        old_level: f64,
         terrain: &Terrain,
         drainage: &Drainage,
-    ) -> f64 {
+    ) -> (f64, Vec<f64>) {
         let ocean = terrain.ocean_mask();
         let mut sea = 0.0;
+        let mut kept = vec![0.0; ocean.len()];
         for i in 0..ocean.len() {
             if ocean[i] && !was_ocean[i] {
                 sea += self.in_cell(geo, i);
@@ -906,6 +970,12 @@ impl LandWater {
                 self.clear(i);
                 self.topsoil[i] = self.form.top_capacity[i];
                 self.subsoil[i] = self.form.sub_capacity[i];
+                if self.form.hollow[i] != NONE {
+                    let level = old_level.min(terrain.sea_level());
+                    let (_, depth) = self.form.flooded(terrain, i as CellId, level);
+                    kept[i] = depth * geo.area[i] * WATER;
+                    self.lake[i] = kept[i];
+                }
                 sea -= self.in_cell(geo, i);
             }
             // Soil that thinned lets go of what it can no longer hold.
@@ -930,7 +1000,7 @@ impl LandWater {
             self.lake_spill(h, spill);
         }
         self.map_wetlands(terrain);
-        sea
+        (sea, kept)
     }
 
     /// Leaves a spill in the outlet's channel, to be carried on by the river.
@@ -956,6 +1026,8 @@ impl LandWater {
             &mut self.runoff,
             &mut self.baseflow,
             &mut self.lake_loss,
+            &mut self.evaporated,
+            &mut self.mean_discharge,
         ] {
             store[i] = 0.0;
         }
@@ -1021,17 +1093,18 @@ mod tests {
         fn day(&mut self, rain: impl Fn(usize) -> f64, thirst: f64) {
             self.water.begin(DAY, YEAR);
             for i in self.land().collect::<Vec<_>>() {
-                let drying = self.water.drying(&self.geo, i, thirst / DAY, 2.0, DAY);
+                let drying = self.water.drying(&self.geo, i, thirst / DAY, 1.0, 2.0, DAY);
                 let share = self.water.supply(i, &drying, DAY).min(1.0);
                 self.water.dry(&self.geo, i, &drying, share, DAY);
                 let fell = rain(i);
-                self.water.note_lake_loss(i, (thirst - fell) / DAY, DAY);
+                self.water.note_losses(i, 0.0, (thirst - fell) / DAY, DAY);
                 self.water.soak(&self.geo, i, fell, 2.0, DAY);
                 self.fallen += (fell - drying.total() * share * DAY) * self.geo.area[i];
             }
-            self.sea += self
-                .water
-                .route(&self.geo, &self.terrain, &self.drainage, DAY);
+            let mut sea = vec![0.0; self.geo.cell_count()];
+            self.water
+                .route(&self.geo, &self.terrain, &self.drainage, DAY, &mut sea);
+            self.sea += sea.iter().sum::<f64>();
         }
 
         fn discharge(&self) -> f64 {
@@ -1145,7 +1218,7 @@ mod tests {
     fn permafrost_outlasts_cold_summers_and_makes_bogs() {
         // Twenty years of seasons, ±15 K around `mean`. Returns the deepest
         // frost and thaw of the last year, and the wetland of its summer.
-        let run = |mean: f64| {
+        let run = |mean: f64, rain: f64| {
             let mut b = Bench::new(2e-5, 0.0);
             let i = b.land().next().unwrap();
             let (mut frost, mut thaw, mut wet) = (0.0f64, 0.0f64, 0.0);
@@ -1155,7 +1228,7 @@ mod tests {
                 for j in b.land().collect::<Vec<_>>() {
                     b.water.freeze(j, celsius, snow, DAY);
                 }
-                b.day(|_| if celsius > 0.0 { 2.0 } else { 0.0 }, 1.0);
+                b.day(|_| if celsius > 0.0 { rain } else { 0.0 }, 1.0);
                 if d >= 19 * 365 {
                     frost = frost.max(b.water.frost[i]);
                     thaw = thaw.max(b.water.thaw[i]);
@@ -1167,13 +1240,16 @@ mod tests {
             let left = b.water.frost[i];
             (frost, thaw, wet, left)
         };
-        let (frost, thaw, bog, _) = run(-6.0);
+        let (frost, thaw, bog, _) = run(-6.0, 2.0);
         assert!(frost > 3.0, "{frost} m");
         assert!((0.4..2.5).contains(&thaw), "active layer {thaw} m");
-        let (mild_frost, _, mild, _) = run(6.0);
+        let (mild_frost, _, mild, _) = run(6.0, 2.0);
         assert!((0.1..2.0).contains(&mild_frost), "{mild_frost} m");
         assert!(bog > 1.5 * mild, "{bog} vs {mild}");
-        assert_eq!(run(18.0).0, 0.0);
+        assert_eq!(run(18.0, 2.0).0, 0.0);
+        // Frozen ground can't make a bog out of a desert.
+        let dry = run(-6.0, 0.1).2;
+        assert!(dry < 0.2 * bog, "{dry} vs {bog}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 pub mod astronomy;
 pub mod drainage;
+pub mod moons;
 pub mod noise;
 pub mod params;
 pub mod presets;
@@ -11,6 +12,7 @@ pub mod terrain;
 
 pub use astronomy::{SunState, daily_mean_insolation, instantaneous_insolation};
 pub use drainage::Drainage;
+pub use moons::{Moon, Tides};
 pub use params::{Atmosphere, Body, Interior, Orbit, PlanetParams, Rotation, Star, TerrainParams};
 pub use presets::Preset;
 pub use stars::{

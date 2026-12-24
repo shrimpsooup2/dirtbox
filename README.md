@@ -12,15 +12,15 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 
 Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
 (multicellularity and producers), 4 (motile bodies and metabolism) and G (geology and
-plate tectonics) are done.
+plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1) works.
 
 | Crate | What it does |
 |---|---|
 | `crates/core` | SI constants, clocks (sim / planet / geologic, with a season-speed knob), step levels, deterministic RNG streams, sphere math |
 | `crates/grid` | Geodesic hex grid (10n²+2 cells), neighbours, Voronoi areas and corners, edge geometry, point → cell lookup |
-| `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; seven presets; noise terrain, vents and terraforming brushes |
+| `crates/planet` | Star, orbit, tilt, rotation and tidal locking, size, atmosphere; seasons and sunlight; moons and tides; seven presets; noise terrain, vents and terraforming brushes |
 | `crates/geology` | Plates that move by a balance of forces, crust and mantle, volcanoes, mountains, erosion and sediment, sea level, and growing worlds with a tectonic history |
-| `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, rivers and lakes, climate zones, optional carbon cycle with weathering per cell |
+| `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, soils, groundwater, wetlands, rivers, lakes, glaciers, permafrost, salt, coastal tides, climate zones, optional carbon cycle with weathering per cell |
 | `crates/chemistry` | Dissolved pools, microbial genomes with eight metabolic pathways, strain fields, metabolism, dispersal, mutation, milestones |
 | `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution) and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
 | `crates/sim` | The world (planet, geology, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
@@ -40,6 +40,14 @@ and friction, and a small or dry world locks into a single shell. Volcanoes brea
 and fresh rock takes it up, so raising a mountain range cools the planet. The tests check
 ocean-floor ages, mountains, hotspot chains, continents gathering and breaking up, locked
 worlds, exact rock and carbon budgets, and replay.
+
+Water goes where the climate and the ground send it. Rain soaks through soils to a water
+table that keeps rivers running between storms. Hollows fill into lakes: fresh where they
+overflow, salty where the air drinks them dry. Low wet ground turns to bog, and so does
+tundra over permafrost. Snow that outlasts its summers becomes glaciers, which flow, calve
+and lower the sea. Seas have their own salt, and moons raise tides that run high on wide
+shelves and in bays. The tests check that water and salt are conserved exactly, and that
+Earth's sea, ice, groundwater, soil, air and rivers come out in the right proportions.
 
 Life starts as base bacteria (warm-water fermenters) at hydrothermal vents. Every other
 metabolism has to evolve: methanogenesis, chemosynthesis, anoxygenic and oxygenic
@@ -76,9 +84,8 @@ real animals in what it eats. The tests check that ledgers balance, fed animals 
 ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
 arrive they forage by random walk.
 
-Next: Phase W (water: lakes, rivers, groundwater, wetlands, ice and salt where geography puts
-them, and how plants and animals get, keep and live in water; design §4.10), then Phase 5
-(brains).
+Next: the rest of Phase W (the chemistry of lakes and bogs, and how plants and animals get,
+keep and live in water; design §4.10), then Phase 5 (brains).
 
 ## Build and run
 
@@ -103,7 +110,8 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
 
 - Drag to rotate, scroll or pinch to zoom, click a cell to select it.
 - **View** tab: overlays (satellite, elevation, temperature, rain, wind, clouds, snow and
-  ice, rivers, climate zones, sunlight, biomass, main metabolism, diversity, dissolved
+  ice, rivers, lakes and wetlands, groundwater depth, salinity, glaciers and permafrost,
+  tides, climate zones, sunlight, biomass, main metabolism, diversity, dissolved
   oxygen, organic food, nutrients, plant leaf cover, canopy height, growth form, leaf colour,
   animal density, and geology: plates and their edges, crust age and thickness, rock, heat
   flow, volcanoes, erosion), wind arrows, relief exaggeration. The satellite view greens with
@@ -120,7 +128,8 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
   snails, deer or filter feeders into the selected cell or where food is richest. Selecting
   a cell lists its animals (mass, age, fat, body temperature).
 - **Planet** tab: edit the star (type, mass, brightness, flares), add a second star (close
-  pair or distant companion), and edit the orbit, tilt, rotation, size and atmosphere live.
+  pair or distant companion), add moons, and edit the orbit, tilt, rotation, size, the
+  sea's salt and the atmosphere live.
   The globe is lit by each star in its own colour. Presets include *Twin suns* and *Second
   sun far away*.
 - **Geology** tab: what the plates are doing, a jump of up to hundreds of millions of years,
