@@ -13,7 +13,7 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
 (multicellularity and producers), 4 (motile bodies and metabolism) and G (geology and
 plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1), its
-chemistry (W2) and how plants live with it (W3) work.
+chemistry (W2) and how plants (W3) and animals (W4) live with it work.
 
 | Crate | What it does |
 |---|---|
@@ -105,7 +105,14 @@ real animals in what it eats. The tests check that ledgers balance, fed animals 
 ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
 arrive they forage by random walk.
 
-Next: the rest of Phase W (how plants and animals get, keep and live in water; design §4.10), then Phase 5 (brains).
+Their bodies hold water and salt. They lose it through skin, breath, sweat, urine and dung,
+and get it by drinking, from food, from burning that food, and as snow. Snails seal their
+shells and wait for rain, desert hares never need to drink, river animals dry out in the sea
+unless they can pump salt, and nothing mammal-like survives heat in air that is full of
+vapour. Lungs, gills and skin set how much power oxygen allows, so animals suffocate on
+worlds without it.
+
+Next: rivers and lakes on the surface animals walk on (W5, design §4.10), with Phase 5 (brains).
 
 ## Build and run
 
@@ -145,9 +152,10 @@ cargo run --release -p dirtbox-viewer               # the 3D globe
   lineages, a plant time-lapse slider, and a god tool to plant moss, grass or trees on all
   land. Selecting a cell lists its plant cohorts.
   An **Animals** section (once there are plants) shows the population, lineages, mean mass,
-  births and deaths, generations, diet and the size of the living surface, and releases
-  snails, deer or filter feeders into the selected cell or where food is richest. Selecting
-  a cell lists its animals (mass, age, fat, body temperature).
+  births, causes of death, how many have shut down, generations, diet and the size of the
+  living surface, and releases snails, deer, desert hares or filter feeders into the selected
+  cell or where food is richest. Selecting a cell lists its animals (mass, age, fat, water,
+  body temperature); hover one for how its body handles water.
 - **Planet** tab: edit the star (type, mass, brightness, flares), add a second star (close
   pair or distant companion), add moons, and edit the orbit, tilt, rotation, size, the
   sea's salt and the atmosphere live.

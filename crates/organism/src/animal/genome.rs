@@ -27,9 +27,12 @@ pub enum PartKind {
     Skeleton,
     /// Stores energy as fat.
     Fat,
-    /// Skin, fur or feathers: insulation. `a`: thickness.
+    /// Skin, fur or feathers. `a`: thickness, which insulates; `b`: how well it
+    /// is sealed with wax, scales or horn, which keeps water in and shuts
+    /// oxygen out.
     Integument,
-    /// Shell or plates: protection (and weight).
+    /// Shell or plates: protection (and weight). A body that sits still can
+    /// draw back behind them.
     Armour,
     /// Light sensing (used once brains exist).
     Eye,
@@ -39,10 +42,18 @@ pub enum PartKind {
     Neural,
     /// Makes offspring.
     Gonad,
+    /// Takes oxygen from the air. `b`: folds of the nose, which take water back
+    /// from the breath.
+    Lung,
+    /// Takes oxygen from water, and collapses in air. `b`: cells that pump salt.
+    Gill,
+    /// Makes urine. `a`: long loops that concentrate it; `b`: glands that shed
+    /// salt without water.
+    Kidney,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 14] = [
+    pub const ALL: [PartKind; 17] = [
         PartKind::Mouth,
         PartKind::Gut,
         PartKind::Muscle,
@@ -57,6 +68,9 @@ impl PartKind {
         PartKind::Chemoreceptor,
         PartKind::Neural,
         PartKind::Gonad,
+        PartKind::Lung,
+        PartKind::Gill,
+        PartKind::Kidney,
     ];
 
     pub fn index(self) -> usize {
@@ -79,11 +93,15 @@ impl PartKind {
             PartKind::Chemoreceptor => "smell",
             PartKind::Neural => "neurons",
             PartKind::Gonad => "gonads",
+            PartKind::Lung => "lungs",
+            PartKind::Gill => "gills",
+            PartKind::Kidney => "kidneys",
         }
     }
 
     /// Upkeep at rest, W per kg of the part, for a 1 kg body at its working
-    /// temperature (brain and gut are costly; fat and bone almost free).
+    /// temperature (brain, kidneys and gut are costly; fat and bone almost
+    /// free).
     pub fn upkeep(self) -> f64 {
         match self {
             PartKind::Mouth => 1.0,
@@ -98,6 +116,9 @@ impl PartKind {
             PartKind::Chemoreceptor => 3.0,
             PartKind::Neural => 15.0,
             PartKind::Gonad => 2.0,
+            PartKind::Lung => 2.0,
+            PartKind::Gill => 3.0,
+            PartKind::Kidney => 20.0,
         }
     }
 }
@@ -121,7 +142,8 @@ pub struct AnimalGenome {
     pub offspring_mass: f32,
     /// Share of adult mass at which breeding starts.
     pub maturity: f32,
-    /// How fast it grows, relative to a typical animal of its size.
+    /// How fast it grows, in the egg and after, relative to a typical animal of
+    /// its size.
     pub growth_rate: f32,
     /// 0 = cold-blooded (body at the surroundings' temperature), 1 = warm-blooded
     /// (keeps 37 °C, at a high metabolic cost).
@@ -134,6 +156,15 @@ pub struct AnimalGenome {
     /// moving, and how often it turns (random-walk forager).
     pub activity: f32,
     pub turning: f32,
+    /// Salt in its body fluids, g/kg (sea water has 35, vertebrates about 10).
+    pub fluids: f32,
+    /// How it gets rid of nitrogen: 0 as ammonia, 0.5 as urea, 1 as uric acid.
+    pub waste: f32,
+    /// Share of its body water that it can lose and live.
+    pub drying: f32,
+    /// How much of that is left when it shuts down and waits for water: 0 for
+    /// never, 1 for at once.
+    pub dormancy: f32,
 }
 
 impl AnimalGenome {
@@ -145,6 +176,13 @@ impl AnimalGenome {
         }
         let total: f64 = s.iter().sum::<f64>().max(1e-12);
         s.map(|x| x / total)
+    }
+
+    /// Upkeep of the machinery that builds tissue at its pace, relative to a
+    /// typical body's. Salmon given extra growth hormone grow 2.8 times as fast
+    /// and burn half as much again at rest (Cook et al. 2000).
+    pub fn growth_upkeep(&self) -> f64 {
+        (self.growth_rate as f64).max(0.0).powf(0.4)
     }
 
     /// Mass-weighted mean of a parameter over parts of one kind (0 if none).
@@ -171,11 +209,14 @@ impl AnimalGenome {
                 part(PartKind::Muscle, 0.4, 0.0, 0.0),
                 part(PartKind::Skeleton, 0.05, 0.0, 0.0),
                 part(PartKind::Fat, 0.1, 0.0, 0.0),
+                // Moist, bare skin under a shell that it can draw back into.
                 part(PartKind::Integument, 0.1, 0.1, 0.0),
                 part(PartKind::Armour, 0.12, 0.0, 0.0),
                 part(PartKind::Chemoreceptor, 0.01, 0.0, 0.0),
                 part(PartKind::Neural, 0.005, 0.0, 0.0),
                 part(PartKind::Gonad, 0.04, 0.0, 0.0),
+                part(PartKind::Lung, 0.005, 0.0, 0.0),
+                part(PartKind::Kidney, 0.005, 0.0, 0.0),
             ],
             adult_mass: 0.02,
             offspring_mass: 0.0002,
@@ -187,7 +228,33 @@ impl AnimalGenome {
             // A few metres a night (snails mostly sit and rasp).
             activity: 0.05,
             turning: 0.5,
+            fluids: 7.0,
+            waste: 1.0,
+            // Land snails live after losing more than half of their water, and
+            // sit droughts out behind a sealed door.
+            drying: 0.55,
+            dormancy: 0.5,
         }
+    }
+
+    /// A hare-sized browser built for the desert: its kidneys, nose, tight skin
+    /// and long gut keep so much of its water that it need never drink.
+    pub fn desert_hare() -> Self {
+        let mut g = AnimalGenome {
+            adult_mass: 3.0,
+            offspring_mass: 0.2,
+            ..Self::browser()
+        };
+        for p in &mut g.parts {
+            match p.kind {
+                PartKind::Kidney => (p.weight, p.a) = (0.01, 1.0),
+                PartKind::Lung => p.b = 1.0,
+                PartKind::Integument => p.b = 0.9,
+                PartKind::Gut => p.weight = 0.25,
+                _ => {}
+            }
+        }
+        g
     }
 
     /// A warm-blooded browser with fibre-digesting gut partners, deer-sized.
@@ -200,11 +267,13 @@ impl AnimalGenome {
                 part(PartKind::Leg, 0.08, 0.0, 0.0),
                 part(PartKind::Skeleton, 0.12, 0.0, 0.0),
                 part(PartKind::Fat, 0.08, 0.0, 0.0),
-                part(PartKind::Integument, 0.08, 0.5, 0.0),
+                part(PartKind::Integument, 0.08, 0.5, 0.5),
                 part(PartKind::Eye, 0.003, 0.0, 0.0),
                 part(PartKind::Chemoreceptor, 0.002, 0.0, 0.0),
                 part(PartKind::Neural, 0.004, 0.0, 0.0),
                 part(PartKind::Gonad, 0.02, 0.0, 0.0),
+                part(PartKind::Lung, 0.01, 0.0, 0.5),
+                part(PartKind::Kidney, 0.005, 0.6, 0.0),
             ],
             adult_mass: 60.0,
             offspring_mass: 4.0,
@@ -216,6 +285,10 @@ impl AnimalGenome {
             // Walking ~3% of the day: a few km, as deer do (Garland 1983).
             activity: 0.03,
             turning: 0.3,
+            fluids: 10.0,
+            waste: 0.5,
+            drying: 0.3,
+            dormancy: 0.0,
         }
     }
 
@@ -232,6 +305,7 @@ impl AnimalGenome {
                 part(PartKind::Fat, 0.1, 0.0, 0.0),
                 part(PartKind::Integument, 0.2, 0.0, 0.0),
                 part(PartKind::Gonad, 0.05, 0.0, 0.0),
+                part(PartKind::Gill, 0.02, 0.0, 0.0),
             ],
             adult_mass: 0.001,
             offspring_mass: 0.000_02,
@@ -242,6 +316,11 @@ impl AnimalGenome {
             repair: 0.2,
             activity: 0.1,
             turning: 0.8,
+            // As salty as the sea, so that no water flows either way.
+            fluids: 35.0,
+            waste: 0.0,
+            drying: 0.3,
+            dormancy: 0.0,
         }
     }
 
@@ -271,7 +350,7 @@ impl AnimalGenome {
         let n = |rng: &mut Rng, sd: f64| (rng.normal() * sd) as f32;
         let logn = |v: f32, rng: &mut Rng, sd: f64| (v as f64 * (rng.normal() * sd).exp()) as f32;
         for _ in 0..1 + rng.below(2) {
-            match rng.below(10) {
+            match rng.below(12) {
                 0..=2 if !g.parts.is_empty() => {
                     let k = rng.below(g.parts.len() as u64) as usize;
                     let p = &mut g.parts[k];
@@ -296,6 +375,14 @@ impl AnimalGenome {
                         g.repair = (g.repair + n(rng, 0.05)).clamp(0.0, 1.0);
                     }
                 }
+                9 => match rng.below(2) {
+                    0 => g.fluids = logn(g.fluids, rng, 0.1).clamp(2.0, 60.0),
+                    _ => g.waste = (g.waste + n(rng, 0.06)).clamp(0.0, 1.0),
+                },
+                10 => match rng.below(2) {
+                    0 => g.drying = (g.drying + n(rng, 0.04)).clamp(0.1, 0.9),
+                    _ => g.dormancy = (g.dormancy + n(rng, 0.06)).clamp(0.0, 1.0),
+                },
                 _ => {
                     if rng.chance(0.5) {
                         g.activity = (g.activity + n(rng, 0.05)).clamp(0.0, 1.0);
@@ -321,6 +408,10 @@ impl AnimalGenome {
             + (self.endothermy - o.endothermy).abs() as f64
             + ((self.temp_optimum - o.temp_optimum).abs() / 10.0) as f64
             + (self.activity - o.activity).abs() as f64
+            + ln(self.fluids, o.fluids)
+            + ((self.waste - o.waste).abs()
+                + (self.drying - o.drying).abs()
+                + (self.dormancy - o.dormancy).abs()) as f64
     }
 }
 

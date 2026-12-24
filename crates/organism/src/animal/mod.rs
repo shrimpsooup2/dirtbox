@@ -6,6 +6,7 @@ pub mod body;
 pub mod genome;
 pub mod individual;
 pub mod population;
+pub mod water;
 
 pub use body::{FoodKind, Medium, Physiology};
 pub use genome::{AnimalGenome, PartGene, PartKind};
@@ -13,3 +14,4 @@ pub use individual::{Animal, Brood, Conditions, Death, Flows, Ledger};
 pub use population::{
     AnimalContext, AnimalParams, AnimalStats, AnimalTotals, Animals, EMPTY_LINEAGE,
 };
+pub use water::{Around, Posture, WaterLedger, Waterworks};

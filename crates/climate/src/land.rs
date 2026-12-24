@@ -105,6 +105,12 @@ const SINUOSITY: f64 = 1.3;
 /// Gentlest slope of a river (guard for flat maps; the lower Amazon's is 2e-5).
 const LEAST_SLOPE: f64 = 1.0e-5;
 
+/// Share of land that brooks too small for the map cover where they run all
+/// year, and the runoff that this takes, kg m⁻² s⁻¹ (300 mm a year). With the
+/// rivers they make up Earth's 0.6% (Allen & Pavelsky 2018).
+const BROOKS: f64 = 0.005;
+const BROOKS_RUN: f64 = 300.0 / 3.156e7;
+
 /// Marks a cell outside every hollow.
 const NONE: u32 = u32::MAX;
 
@@ -600,6 +606,13 @@ impl LandWater {
     /// Mean discharge of a cell's river over about the last year, m³ s⁻¹.
     pub fn annual_discharge(&self, i: usize) -> f64 {
         self.mean_discharge[i]
+    }
+
+    /// Share of a cell that rivers and brooks cover.
+    pub fn streams(&self, geo: &Geometry, i: usize) -> f64 {
+        let width = RIVER_WIDTH * self.discharge[i].max(0.0).sqrt();
+        let river = (width * self.form.river_length[i] / geo.area[i]).min(1.0);
+        river + BROOKS * (self.annual_runoff(i) / BROOKS_RUN).clamp(0.0, 1.0)
     }
 
     /// The cells of the hollow that a cell lies in, if any; the first is the

@@ -39,7 +39,7 @@ use crate::growth::{
 };
 use crate::places::{PLACES, Place, Site, resettle};
 use crate::plant::{FORMS, GrowthForm, PlantGenome};
-use crate::water::Air;
+use crate::water::{self, Air};
 
 /// Cohorts per place in a cell: as many in open ground, and fewer in the
 /// smaller places.
@@ -378,22 +378,23 @@ impl Vegetation {
 
     /// Eats up to `amount` mol C m⁻² of the leaves within `reach` in a cell,
     /// from each cohort in proportion to what it offers. Returns what was
-    /// taken: (mol C m⁻², mol N m⁻²). The plants keep their stems and roots
-    /// and regrow leaves from their stores.
-    pub fn graze(&mut self, cell: CellId, reach: f64, amount: f64) -> (f64, f64) {
+    /// taken: (mol C m⁻², mol N m⁻², kg of water m⁻²). The plants keep their
+    /// stems and roots and regrow leaves from their stores.
+    pub fn graze(&mut self, cell: CellId, reach: f64, amount: f64) -> (f64, f64, f64) {
         let offered = self.reachable_leaves(cell, reach);
         if offered <= 0.0 || amount <= 0.0 {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
         // Guard: never more than is there.
         let share = (amount / offered).min(1.0);
-        let mut taken = 0.0;
+        let (mut taken, mut juice) = (0.0, 0.0);
         for c in &mut self.cells[cell as usize] {
             let bite = c.leaf * (reach / c.height.max(1e-6)).min(1.0) * share;
             c.leaf -= bite;
             taken += bite;
+            juice += bite * SLA * water::held(self.registry.genome(c.lineage));
         }
-        (taken, taken / LEAF_CN)
+        (taken, taken / LEAF_CN, juice)
     }
 
     /// Takes up to `amount` mol C m⁻² of litter from a cell with its share of

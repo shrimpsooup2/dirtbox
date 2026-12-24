@@ -15,7 +15,7 @@ use dirtbox_core::time::QUANTUM_SECONDS;
 use dirtbox_core::{SimTime, Vec3};
 use dirtbox_grid::{CellId, GeodesicGrid};
 use dirtbox_hw::{BudgetInputs, HardwareInfo, detect, recommend, speed_for_population};
-use dirtbox_organism::animal::{AnimalGenome, FoodKind, PartKind};
+use dirtbox_organism::animal::{AnimalGenome, Death, FoodKind, PartKind};
 use dirtbox_organism::{GrowthForm, KINDS, Place, PlantGenome, SLA, water};
 use dirtbox_planet::{Brush, BrushMode, Preset};
 use dirtbox_sim::{EvolutionSettings, MutationBoost, World};
@@ -836,14 +836,21 @@ impl DirtboxApp {
                     row(ui, "Mean mass", mass_text(st.mean_mass));
                     row(
                         ui,
-                        "Born · died",
+                        "Born · shut down",
                         format!(
-                            "{} · {} starved, {} of age",
+                            "{} · {}",
                             overlay::group(t.births as f32),
-                            overlay::group(t.starved as f32),
-                            overlay::group(t.aged as f32)
+                            overlay::group(st.dormant as f32)
                         ),
                     );
+                    for (why, n) in t.deaths().into_iter().filter(|d| d.1 > 0) {
+                        row(
+                            ui,
+                            &format!("Died {}", died_label(why)),
+                            overlay::group(n as f32),
+                        );
+                    }
+                    row(ui, "Water drunk", mass_text(t.drunk));
                     row(ui, "Generations", format!("{}", st.oldest_generation));
                     let eaten: f64 = t.eaten.iter().sum();
                     if eaten > 0.0 {
@@ -895,7 +902,7 @@ impl DirtboxApp {
             }
         } else {
             ui.label(
-                RichText::new("No animals yet. Release some below: they need food they can reach and digest, and a climate their bodies can bear.")
+                RichText::new("No animals yet. Release some below: they need food they can reach and digest, water, oxygen, and a climate their bodies can bear.")
                     .weak()
                     .small(),
             );
@@ -2416,9 +2423,11 @@ fn cell_inspector(ui: &mut egui::Ui, l: &Loaded, overlay: Overlay, cell: CellId,
                 ));
                 ui.label(
                     RichText::new(format!(
-                        "fat {:.0}% · {:.1} °C",
+                        "fat {:.0}% · water {:.0}% · {:.1} °C{}",
                         100.0 * a.fat / r.genome.fat_capacity(a.lean).max(1e-30),
-                        a.temperature - 273.15
+                        100.0 * a.water / a.full_water().max(1e-30),
+                        a.temperature - 273.15,
+                        if a.dormant { " · shut down" } else { "" }
                     ))
                     .weak()
                     .small(),
@@ -2585,9 +2594,10 @@ fn capitalised(name: &str) -> String {
 /// An animal the release tool offers: its name and how to make its genome.
 type SeedAnimal = (&'static str, fn() -> AnimalGenome);
 
-const SEED_ANIMALS: [SeedAnimal; 3] = [
+const SEED_ANIMALS: [SeedAnimal; 4] = [
     ("Snails", AnimalGenome::grazer),
     ("Deer", AnimalGenome::browser),
+    ("Desert hares", AnimalGenome::desert_hare),
     ("Filter feeders", AnimalGenome::filter_feeder),
 ];
 
@@ -2635,10 +2645,13 @@ fn animal_details(g: &AnimalGenome, parent: Option<u64>, born_year: f64) -> Stri
     parts.sort_by(|a, b| b.1.total_cmp(&a.1));
     let parts: Vec<String> = parts
         .iter()
-        .map(|(k, v)| format!("{} {:.0}%", k.label(), v * 100.0))
+        .map(|(k, v)| {
+            let decimals = if *v < 0.01 { 1 } else { 0 };
+            format!("{} {:.decimals$}%", k.label(), v * 100.0)
+        })
         .collect();
     format!(
-        "{}\nAdult {} · newborn {} · breeds at {:.0}% of adult size\nBody: {}\n{} · best at {:.0} °C · repair {:.0}% · moving {:.0}% of the time\n{}arose in year {:.1}",
+        "{}\nAdult {} · newborn {} · breeds at {:.0}% of adult size\nBody: {}\n{} · best at {:.0} °C · repair {:.0}% · moving {:.0}% of the time\nWater: {}\n{}arose in year {:.1}",
         animal_kind(g),
         mass_text(g.adult_mass as f64),
         mass_text(g.offspring_mass as f64),
@@ -2656,9 +2669,48 @@ fn animal_details(g: &AnimalGenome, parent: Option<u64>, born_year: f64) -> Stri
         },
         g.repair * 100.0,
         g.activity * 100.0,
+        body_water(g),
         parent.map_or(String::new(), |p| format!("Descended from #{p}; ")),
         born_year
     )
+}
+
+/// What a kind of death did to those it took, as in "Died of thirst".
+fn died_label(why: Death) -> &'static str {
+    match why {
+        Death::Starved => "of hunger",
+        Death::Dried => "of thirst",
+        Death::Overheated => "of heat",
+        Death::Suffocated => "without oxygen",
+        Death::Aged => "of age",
+    }
+}
+
+/// How an animal breathes, what it does with its water, and how dry it may get.
+fn body_water(g: &AnimalGenome) -> String {
+    let s = g.shares();
+    let has = |k: PartKind| s[k.index()] > 0.0;
+    let breathes = match (has(PartKind::Lung), has(PartKind::Gill)) {
+        (true, true) => "lungs and gills",
+        (true, false) => "lungs",
+        (false, true) => "gills",
+        (false, false) => "breathes through its skin",
+    };
+    let waste = match g.waste {
+        w if w < 0.25 => "ammonia",
+        w if w < 0.75 => "urea",
+        _ => "uric acid",
+    };
+    let mut ways = vec![
+        breathes.to_string(),
+        format!("body salt {:.0} g/kg", g.fluids),
+        format!("nitrogen leaves as {waste}"),
+        format!("bears losing {:.0}% of its water", g.drying * 100.0),
+    ];
+    if g.dormancy > 0.0 {
+        ways.push("shuts down in drought".into());
+    }
+    ways.join(", ")
 }
 
 /// How a plant gets its water and what it does to save it.

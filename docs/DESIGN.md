@@ -5,12 +5,12 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.11**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.12**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
 > (multicellularity and producers), 4 (motile bodies and metabolism) and G
 > (geology and plate tectonics) are done. Phase W (water) is under way: stages
-> W1, water in the landscape (§4.10.1), W2, water chemistry (§4.10.2), and W3,
-> plants and water (§4.10.3), are done.
+> W1, water in the landscape (§4.10.1), W2, water chemistry (§4.10.2), W3,
+> plants and water (§4.10.3), and W4, animals and water (§4.10.4), are done.
 
 ---
 
@@ -720,7 +720,7 @@ Order:
 | **W1 Water in the landscape** ✓ (climate) | Sub-cell relief; two-layer soil and groundwater with lateral flow and springs; river storage and travel time; lakes with volume, spill and salt; wetland shares; glaciers with flow and calving (replacing the snow cap); permafrost; salt budgets; mixed surfaces in the energy balance; moons and tides | Water and salt conserved exactly. In a dry rain-shadow basin a salt lake or salt flat forms, while a wet one overflows fresh. Flat wet lowlands and tundra are rich in wetland. Glaciers advance in cold, wet mountains and retreat when warmed. Only rivers fed by groundwater flow in the dry season. Earth's reservoirs come out in the right proportions |
 | **W2 Water chemistry** ✓ (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
 | **W3 Plants and water** ✓ (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
-| **W4 Animals and water** (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
+| **W4 Animals and water** ✓ (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
 | **W5 Water on the living surface** (with Z and Phase 5) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
 
 ### 4.10.1 As built in stage W1
@@ -1016,6 +1016,108 @@ beside the code):
 - A new world has no plants, so growing them takes CO₂ from the air: 280 ppm
   fall to about 240, though the sea gives most of it back (§5.1).
 
+### 4.10.4 As built in stage W4
+
+The code is in `crates/organism/src/animal`: `water.rs` (what a body can do with
+water, salt and oxygen) and `individual.rs` (what happens to it step by step).
+
+**Every body holds water and salt**
+- Lean tissue is 73% water. Each animal has a pool of it in kg and one of salt in
+  g, with a ledger that must balance: born with, drunk, in food, made by burning
+  food and soaked in, against skin, breath, sweat, urine, dung and young.
+- *Metabolic water* needs no constant of its own. Sugar, fat and protein each hold
+  back a known mass of water, which comes free as they are burned and is taken up
+  as they are built.
+- *Thirst* is what the cells lack. They shrink when water leaves, and just as much
+  when the fluid around them grows saltier, so drinking the sea dries a body out.
+
+**Three new parts and five new genes**
+- *Lungs* (with folds in the nose that cool the breath), *gills* (which can pump
+  salt) and *kidneys* (which can concentrate urine, or carry salt glands). Skin has
+  gained a gene for how tightly it is sealed.
+- Genes set the salt of the body fluids, the form that waste nitrogen leaves in
+  (ammonia, urea or uric acid, with the water and energy that each takes), how much
+  water a body can lose and live, and when it shuts down.
+
+**Physics sets the losses**
+- Vapour leaves through still air, fur and skin in turn, driven by the difference
+  between the body and the air. The same film of air carries heat, so wet skin
+  cools to the wet-bulb temperature by itself, and sweat fails in hot air that is
+  full of vapour. In saturated air a resting deer runs a fever from 33 °C and dies
+  within hours at 38 °C, while it bears 45 °C in dry air with water to drink. For
+  people the limit is put at 35 °C (Sherwood & Huber 2010). None is written in.
+- Breath leaves warm and damp, as much of it as the oxygen that the body needs.
+- Fresh water floods into salty bodies through skin and gills and has to be pumped
+  out, and the sea draws water out of bodies that are less salty than it is.
+
+**Oxygen caps power** (the aerobic ceiling planned in §7.5)
+- Skin, lungs and gills each reach a certain power in today's air, and less when
+  there is less oxygen. The cap holds for speed, growth and eating snow. What
+  runs over it is fermented at a fifteenth of the yield, and an animal suffocates
+  when its sugar is gone.
+- Gills collapse in air, and lungs are no use under ice.
+
+**Shutting down**
+- A body that is short of water can stop: it burns 15% of its upkeep, neither moves
+  nor eats, and seals itself in if it has a shell. A drink wakes it.
+
+**Finding water**
+- In the sea it drinks where it swims. On land, drops lie on everything on days of
+  rain and after damp nights, and an animal comes upon streams, marshes and lakes
+  as often as its wandering leads to them. In frost, warm bodies eat snow and pay
+  the heat that melts it.
+
+*Measured on single bodies in a chamber, on green leaves:*
+
+| | Dirtbox | Real animals, roughly |
+|---|---|---|
+| Water lost by bare, moist skin at 25 °C and 30%, mg cm⁻² h⁻¹ | 28 | 10–60 (frogs) |
+| The same through sealed scales | 0.12 | 0.05–0.3 (desert lizards) |
+| Wet skin in air of 25 °C and 50% settles at, °C | 19 | 18 (wet bulb) |
+| Water turned over by a deer in mild weather, % of its mass a day | 6 | 5–10 |
+| Sweat of a resting deer at 38 °C, % of its mass a day | 6 | 3–8 |
+| A deer without a drink in dry air of 38 °C lasts, days | 4 | 3–7 |
+| Urine against body fluids: deer, desert rodent | 4×, 20× | 3–8×, 15–25× |
+| A snail without a drink in dry air: awake, shut in | 5 days, months | days, months to years |
+
+**Four older flaws came to light:**
+- *Animals ate until their stores overflowed* and burned off the surplus, a third of
+  a deer's food. Appetite now ends when what the gut holds will pay the upkeep
+  until it is digested and fill the stores.
+- *Fast growth was free*, and sped up the young but not the embryos, so a snail
+  carried a clutch for five months. Embryos now keep pace, and the machinery costs
+  upkeep: salmon with extra growth hormone grow 2.8 times as fast and burn half as
+  much again at rest (Cook et al. 2000).
+- *Upkeep* ran 18% above Kleiber's line for a deer.
+- *Making urea was charged twice*, within the energy of protein and as waste.
+
+**Exit checks**, all tested (`crates/sim/tests/phase_w4_exit.rs` and unit tests
+beside the code):
+- Every body's water balances to rounding, through births, in a living world.
+- Snails that can't shut themselves in all dry out within 25 days in the five driest
+  mild places and all live in the five wettest. Those that can live in both.
+- A desert hare lives four months at 28 °C on dry leaves without a drink. An
+  ordinary body of its size dries out.
+- A filter feeder with a third of the sea's salt dries out in the sea within four
+  days. A fish with salt pumps lives there and pays more than one in a river.
+- Under a star a tenth brighter, deer in the hottest place (40 °C) sweat 2.2 kg a day
+  against 0.2 on Earth (27 °C).
+- On the Early Earth, deer and snails suffocate.
+- Runs replay bit for bit.
+
+**Known limits**
+- **Water is found by chance.** Thirst doesn't steer until brains arrive (Phase 5),
+  and rivers and lakes have no place on the living surface until W5.
+- What animals drink isn't taken from the climate's water, and what they lose isn't
+  given back. It is under a ten-thousandth of the rain.
+- **Bodies don't freeze**, and cold bodies have no lethal heat. Both need shelter
+  to flee to: burrows, shade and litter (Phase 7).
+- Fermentation lets a deer last two hours without oxygen and a fish a day. For most
+  real ones it is minutes and hours, as acid stops them before the sugar is gone.
+- Too much salt kills only by the water it costs.
+- Air has as much oxygen on mountains as at the sea.
+- Animals see each day's mean temperature, so they miss the heat of noon.
+
 ---
 
 ## 5. Biogeochemistry (matter cycles)
@@ -1275,7 +1377,8 @@ E = Σ(part basal rate × mass) × Q10^((T_body − T_ref)/10)   // maintenance
   + thermoregulation + growth + repair + reproduction + active part costs
 ```
 Aerobic power is capped by O₂. Above the cap, metabolism goes anaerobic and
-fatigue builds. Sleep or torpor is an actuator.
+fatigue builds. Sleep or torpor is an actuator. (The cap, fermentation and
+shutting down in drought are built, §4.10.4.)
 
 ### 7.6 Producer cohorts
 Light per canopy layer gives photosynthesis, limited by water, CO₂, temperature
@@ -1454,10 +1557,14 @@ and Phase 5 will steer it.
     cell: snails at 58–140 days against an estimate of 54–150, deer at
     21.5 days against 21.5.
   - Runs replay bit for bit.
+- **Changed by stage W4** (§4.10.4): bodies hold water and salt, sweat, breathe
+  through lungs, gills or skin, and can shut down in drought. There are 17 kinds of
+  parts and a fourth seed animal, a desert hare. Appetite, the cost of growing
+  fast, and upkeep were corrected, so a snail of the exit test now breeds every
+  four to eight weeks.
 - **Not yet:**
-  - evaporative cooling, so heat costs nothing extra;
-  - lactation, flight, and an aerobic ceiling (animals and plants
-    exchange CO₂ but not yet O₂);
+  - lactation and flight;
+  - oxygen drawn from the air by animals and plants (they exchange CO₂ but not O₂);
   - choosing what to eat, which waits for brains. Feeding is
     non-selective, so a snail on grass eats mostly litter, as real ones
     largely do.
@@ -1821,7 +1928,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
-| **W. Water** (after G, before 5; W1 to W3 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
+| **W. Water** (after G, before 5; W1 to W4 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
@@ -1893,3 +2000,7 @@ negative pools), headless scenario tests, and benchmarks.
 | 30 | Crowns fill the sky first | Seedlings live where they find light, so the mean light under a canopy is the wrong measure for them. The perfect-plasticity rule gets gaps and savannas right without tracking single trees |
 | 31 | Every day has its weather | Sampling one day in N was thought to keep yearly means, but it lost the monsoons, and the same world got other rains on a slower computer. With life running it saved only a quarter of the time, so it is gone |
 | 32 | The sea buffers CO₂ | Greening a bare Earth took CO₂ to 130 ppm. Rather than start with grown forests or hold CO₂ still, the sea got its real carbon chemistry |
+| 33 | Bodies hold water and salt, not a hydration score | Drying out, drinking the sea, wet-bulb heat and the price of moving between river and sea all follow from two pools and a gradient. A thirst bar would have needed a rule for each |
+| 34 | Animals meet water by chance until W5 | The living surface has no rivers yet, and animals have no brains to walk to them. How far they wander and how much water lies about set the odds, so deserts are dry and marshes are not |
+| 35 | Lack of oxygen is paid in sugar | A body short of oxygen ferments and dies when its sugar runs out. That needs no timer, and small, cold bodies last longer, as they do in nature |
+| 36 | Fast growth costs upkeep | The gene for growth was free, so evolution would have driven it to its bound. Measurements on fast-growing salmon set the price |

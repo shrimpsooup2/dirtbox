@@ -24,7 +24,7 @@ pub struct LifeRun {
     /// Plant these on every land cell at the start: moss, grass, tree or mix.
     pub plants: Option<String>,
     pub time_lapse: Option<f64>,
-    /// Release animals of this kind (grazer, browser or filter) once the
+    /// Release animals of this kind (grazer, browser, hare or filter) once the
     /// plants have had `animals_after` years to grow.
     pub animals: Option<String>,
     pub animal_count: usize,
@@ -36,9 +36,10 @@ pub fn animal_by_name(name: &str) -> Result<AnimalGenome, String> {
     match name {
         "grazer" | "snail" => Ok(AnimalGenome::grazer()),
         "browser" | "deer" => Ok(AnimalGenome::browser()),
+        "hare" | "desert-hare" => Ok(AnimalGenome::desert_hare()),
         "filter" | "filter-feeder" => Ok(AnimalGenome::filter_feeder()),
         other => Err(format!(
-            "unknown animals `{other}`: grazer, browser or filter"
+            "unknown animals `{other}`: grazer, browser, hare or filter"
         )),
     }
 }
@@ -237,15 +238,26 @@ pub fn run(cfg: LifeRun) -> Result<(), String> {
                     )
                 })
                 .collect();
+            let died: Vec<String> = t
+                .deaths()
+                .iter()
+                .filter(|d| d.1 > 0)
+                .map(|(why, n)| format!("{n} {}", why.label()))
+                .collect();
             println!(
-                "        animals: {} ({} adults) · {} lineages · mean {} · born {} · starved {} · aged {} · gen {} · diet {} · living radius {:.0} m",
+                "        animals: {} ({} adults, {} shut down) · {} lineages · mean {} · born {} · died {} · drunk {:.0} kg · gen {} · diet {} · living radius {:.0} m",
                 st.count,
                 st.adults,
+                st.dormant,
                 st.lineages,
                 mass(st.mean_mass),
                 t.births,
-                t.starved,
-                t.aged,
+                if died.is_empty() {
+                    "none".into()
+                } else {
+                    died.join(", ")
+                },
+                t.drunk,
                 st.oldest_generation,
                 eaten.join(", "),
                 s.planet().body.radius() * animals.living_scale()

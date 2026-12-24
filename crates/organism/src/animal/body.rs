@@ -2,6 +2,7 @@
 //! size (design §7.4, §7.5). All rates are SI: W, J, kg, mol C, s.
 
 use super::genome::{AnimalGenome, PartKind};
+use super::water::Waterworks;
 
 /// What there is to eat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,9 +66,9 @@ pub const FIBRE: usize = 3;
 pub const LIGNIN: usize = 4;
 
 /// Energy an animal gets from each absorbed component, J per mol C: sugars
-/// ~470 kJ (15.7 kJ/g), fat ~577 kJ (37 kJ/g at 77% carbon), protein ~390 kJ
-/// once the cost of getting rid of its nitrogen is paid (17 kJ/g), fibre
-/// fermented to fatty acids by gut partners like sugar, lignin nothing.
+/// ~470 kJ (15.7 kJ/g), fat ~577 kJ (37 kJ/g at 77% carbon), protein ~430 kJ
+/// (19 kJ/g, before the cost of getting rid of its nitrogen), fibre fermented
+/// to fatty acids by gut partners like sugar, lignin nothing.
 pub const ENERGY_PER_C: [f64; COMPONENTS] = [
     SUGAR_J_PER_C,
     PROTEIN_J_PER_C,
@@ -76,7 +77,7 @@ pub const ENERGY_PER_C: [f64; COMPONENTS] = [
     0.0,
 ];
 pub const SUGAR_J_PER_C: f64 = 470e3;
-pub const PROTEIN_J_PER_C: f64 = 390e3;
+pub const PROTEIN_J_PER_C: f64 = 430e3;
 pub const FAT_J_PER_C: f64 = 577e3;
 /// Carbon per nitrogen in protein.
 pub const PROTEIN_C_PER_N: f64 = 3.2;
@@ -105,6 +106,12 @@ pub const BODY_TEMPERATURE: f64 = 310.0;
 pub const ECTOTHERM_FACTOR: f64 = 0.12;
 /// Power muscle can deliver while working aerobically, W per kg of muscle.
 const MUSCLE_POWER: f64 = 40.0;
+/// Upkeep of a body of 1 kg, relative to that of its parts on their own: with
+/// it, a deer comes out on Kleiber's line, 3.4 W per kg^¾.
+const CELLS_BURN: f64 = 1.7;
+/// Extra upkeep of cells that survive losing all of their water, relative to
+/// others: they make protective sugars and proteins.
+const SPARED_BY_DRYING: f64 = 0.2;
 
 /// Where the body is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,6 +153,8 @@ pub struct Physiology {
     pub glycogen_capacity: f64,
     pub amino_capacity: f64,
     pub fat_capacity: f64,
+    /// What it can do with water, salt and oxygen.
+    pub water: Waterworks,
 }
 
 impl Physiology {
@@ -164,14 +173,16 @@ impl Physiology {
 
         // Cells of big bodies run slower (their supply networks limit them,
         // ~M^-1/4), so whole-body upkeep goes as M^3/4 (Kleiber). Repair of
-        // damage adds to it.
+        // damage adds to it, and so does protecting cells from drying out.
         let per_kg: f64 = PartKind::ALL.iter().map(|&k| share(k) * k.upkeep()).sum();
         let warm = g.endothermy as f64;
-        let resting = 2.0
+        let resting = CELLS_BURN
+            * g.growth_upkeep()
             * per_kg
             * lean.powf(0.75)
             * (ECTOTHERM_FACTOR + (1.0 - ECTOTHERM_FACTOR) * warm)
-            * (1.0 + 0.3 * g.repair as f64);
+            * (1.0 + 0.3 * g.repair as f64)
+            * (1.0 + SPARED_BY_DRYING * g.drying as f64);
 
         // Heat leaks through the skin (area ~0.1·M^2/3 m²) across a boundary
         // layer, fur or feathers (still air in a pelt conducts ~0.04 W m⁻¹ K⁻¹)
@@ -245,6 +256,7 @@ impl Physiology {
         ];
 
         Physiology {
+            water: Waterworks::new(g, &lean_shares, mass, area, pelt),
             lean_shares,
             mass,
             resting,

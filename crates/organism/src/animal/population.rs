@@ -4,9 +4,10 @@
 //! animals it stands for, so that grazing pressure stays in proportion to how
 //! fast food grows (decision 16).
 
-use dirtbox_chemistry::metabolism::{N_PER_C, NIT, P_PER_C, PHOS};
+use dirtbox_chemistry::metabolism::{N_PER_C, NIT, O2, P_PER_C, PHOS, oxygen_solubility};
 use dirtbox_chemistry::{AtmosphereChange, Biosphere, Module, StrainId};
 use dirtbox_climate::Climate;
+use dirtbox_climate::physics::saturated_column_water;
 use dirtbox_core::lineage::{Lineage, LineageId, Lineages};
 use dirtbox_core::time::QUANTUM_SECONDS;
 use dirtbox_core::{Rng, StepLevel, Vec3};
@@ -15,12 +16,14 @@ use dirtbox_planet::{PlanetParams, Terrain};
 
 use super::body::{COMPONENTS, FoodKind, Medium, PROTEIN, PROTEIN_C_PER_N, Physiology};
 use super::genome::AnimalGenome;
-use super::individual::{Animal, Brood, Conditions, Death};
+use super::individual::{Animal, Brood, Conditions, DRY_PER_C, Death};
+use super::water::{Around, MELTS, OXYGEN_TODAY, SNOW_HEAT, WATER_HEAT};
 use crate::growth::P_PER_N;
 use crate::vegetation::Vegetation;
 
 const ANIMAL_DOMAIN: u64 = 0xA41A;
 const INTRODUCE_DOMAIN: u64 = 0x1A7D;
+const WEATHER_DOMAIN: u64 = 0xD3EE;
 /// Energy-equivalence density of animals (Damuth 1981): ~50 per km² for a
 /// 1 kg mammal burning ~3.4 W, inversely with each one's upkeep. Used only to
 /// size the living surface to the budget; ecology sets the real numbers.
@@ -35,6 +38,35 @@ const TURN_RATE: f64 = 0.3;
 /// A body crossing into the other medium (land to water or back) is held at
 /// the shore unless it moves at least this share as fast there.
 const SHORE: f64 = 0.5;
+
+/// Rain on a day on which it rains, kg m⁻² s⁻¹ (8 mm a day). The climate gives
+/// the mean; the less falls, the fewer days it falls on.
+const SHOWER: f64 = 8.0 / 86_400.0;
+/// Mean humidity above which nights reach the dew point, and the share of time
+/// for which dew lies in the dampest air.
+const DEWY: f64 = 0.75;
+const DEW_LIES: f64 = 0.4;
+/// Water that lies in drops on wet leaves and ground, kg m⁻².
+const DROPS: f64 = 0.2;
+/// The waters of a cell lie this far apart, as a share of its radius: an animal
+/// that has moved so far may have come upon another.
+const PATCHES: f64 = 0.2;
+/// Fastest that a body of 1 kg laps water up, kg s⁻¹ (a deer takes 3 L/min).
+const LAPS: f64 = 2.5e-3;
+/// Colder than this, open water and wet ground are frozen, K.
+const FROZEN: f64 = 271.5;
+/// Snow on the ground that an animal can eat, kg m⁻², and the share of its
+/// spare breath with which it warms what it eats (hard shivering takes about as
+/// much).
+const SNOWY: f64 = 2.0;
+const SNOW_MEAL: f64 = 0.25;
+/// Water in litter, kg per kg of dry matter, from dry air, from damp air and
+/// from soaked ground.
+const LITTER_WATER: [f64; 3] = [0.08, 0.17, 2.0];
+/// Water in microbes, kg per kg of dry matter.
+const MICROBE_WATER: f64 = 4.0;
+/// Most of its water that a body may lose to the air in one step.
+const DRIES_BY_STEPS: f64 = 0.02;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimalParams {
@@ -87,10 +119,28 @@ pub struct AnimalTotals {
     pub births: u64,
     pub starved: u64,
     pub aged: u64,
+    pub dried: u64,
+    pub overheated: u64,
+    pub suffocated: u64,
+    /// Water drunk by the simulated animals themselves, kg.
+    pub drunk: f64,
     /// Food eaten by the simulated animals themselves, by `FoodKind`, mol C.
     pub eaten: [f64; 3],
     /// Food taken from the world by all the animals they stand for, mol C.
     pub removed: [f64; 3],
+}
+
+impl AnimalTotals {
+    /// How many have died, and of what.
+    pub fn deaths(&self) -> [(Death, u64); 5] {
+        [
+            (Death::Starved, self.starved),
+            (Death::Dried, self.dried),
+            (Death::Overheated, self.overheated),
+            (Death::Suffocated, self.suffocated),
+            (Death::Aged, self.aged),
+        ]
+    }
 }
 
 /// A snapshot of the population.
@@ -101,6 +151,8 @@ pub struct AnimalStats {
     pub lineages: usize,
     pub on_land: usize,
     pub in_water: usize,
+    /// How many have shut down to wait for water.
+    pub dormant: usize,
     /// Carbon in bodies, mol C, and their total mass, kg.
     pub carbon: f64,
     pub mass: f64,
@@ -242,6 +294,7 @@ impl Animals {
                 s.adults += 1;
             }
             s.carbon += a.carbon();
+            s.dormant += a.dormant as usize;
             let m = a.mass();
             s.mass += m;
             s.largest = s.largest.max(m);
@@ -310,6 +363,7 @@ impl Animals {
         };
         let level = ctx.coarsest;
         let q = level.quanta();
+        let fluids = genome.fluids as f64;
         let id = self.registry.insert(genome, None, ctx.planet_seconds);
         let mut rng = Rng::stream(self.seed, INTRODUCE_DOMAIN, self.next_serial, ctx.now);
         for i in 0..count {
@@ -332,6 +386,7 @@ impl Animals {
                 heading,
                 here,
                 body,
+                fluids,
                 fate,
                 surroundings(ctx.climate, ctx.terrain, here),
                 ctx.now,
@@ -358,7 +413,7 @@ impl Animals {
         if self.animals.is_empty() {
             return change;
         }
-        let w = Stepper::new(ctx, self.scale, life.params.mixed_layer);
+        let w = Stepper::new(ctx, self.seed, self.scale, life.params.mixed_layer);
         let mut newborns: Vec<Newborn> = Vec::new();
         let mut dead = vec![false; self.animals.len()];
         let mut deaths = 0;
@@ -408,6 +463,9 @@ impl Animals {
                 match cause {
                     Death::Starved => self.totals.starved += 1,
                     Death::Aged => self.totals.aged += 1,
+                    Death::Dried => self.totals.dried += 1,
+                    Death::Overheated => self.totals.overheated += 1,
+                    Death::Suffocated => self.totals.suffocated += 1,
                 }
                 dead[i] = true;
                 deaths += 1;
@@ -432,6 +490,7 @@ impl Animals {
                 nb.heading,
                 parent.cell,
                 nb.brood,
+                self.registry.genome(lineage).fluids as f64,
                 nb.fate,
                 parent.temperature,
                 ctx.now,
@@ -472,11 +531,15 @@ impl Animals {
         write(self.totals.births);
         write(self.totals.starved);
         write(self.totals.aged);
+        write(self.totals.dried);
+        write(self.totals.overheated);
+        write(self.totals.suffocated);
         for a in &self.animals {
             write(a.serial);
             write(a.lineage as u64);
             write(a.cell as u64);
             write(a.level as u64);
+            write(a.dormant as u64);
             write(a.last);
             write(a.next);
             for v in [
@@ -498,6 +561,8 @@ impl Animals {
                 a.damage,
                 a.hazard,
                 a.temperature,
+                a.water,
+                a.salt,
             ] {
                 write(v.to_bits());
             }
@@ -521,6 +586,7 @@ struct Outcome {
 /// Per-step constants shared by every animal.
 struct Stepper<'a> {
     ctx: &'a AnimalContext<'a>,
+    seed: u64,
     gravity: f64,
     /// Living radius, m.
     radius: f64,
@@ -535,10 +601,11 @@ struct Stepper<'a> {
 }
 
 impl<'a> Stepper<'a> {
-    fn new(ctx: &'a AnimalContext<'a>, scale: f64, mixed: f64) -> Self {
+    fn new(ctx: &'a AnimalContext<'a>, seed: u64, scale: f64, mixed: f64) -> Self {
         let s2 = scale * scale;
         Self {
             ctx,
+            seed,
             gravity: ctx.planet.relative_gravity(),
             radius: ctx.planet.body.radius() * scale,
             scale,
@@ -569,12 +636,20 @@ impl<'a> Stepper<'a> {
         a.last = ctx.now;
         let here = medium(ctx.terrain, a.cell);
         let phys = Physiology::new(g, a.lean, a.fat, here, self.gravity);
+        let around = self.around(a.cell, life);
         let pace = if g.endothermy >= 0.5 {
             1.0
         } else {
             Physiology::thermal_factor(g, a.temperature)
         };
-        let speed = g.activity as f64 * CRUISE * phys.top_speed * pace;
+        // Muscle can't outrun the breath, thirst weakens, and a body that has
+        // shut down stays put.
+        let breath = phys.water.breathes(&around, a.posture()) - phys.resting * pace;
+        let strength = if a.dormant { 0.0 } else { a.vigour(g) };
+        let top_speed = phys
+            .top_speed
+            .min(breath.max(0.0) / (phys.transport_cost * phys.mass).max(1e-300));
+        let speed = g.activity as f64 * CRUISE * top_speed * pace * strength;
 
         // Move: a correlated random walk until brains steer (Phase 5).
         a.heading = turn(
@@ -599,19 +674,27 @@ impl<'a> Stepper<'a> {
             }
         }
 
-        if dt > 0.0 && !a.sated(&phys) {
-            self.feed(a, &phys, speed, dt, vegetation, life, change, totals);
-        }
-
         let cell = a.cell;
+        let around = self.around(cell, life);
+        if dt > 0.0 && !a.sated(g, &phys) && !a.dormant {
+            let eats = dt * strength;
+            self.feed(a, &phys, speed, eats, vegetation, life, change, totals);
+        }
+        let snow_melted = if dt > 0.0 {
+            let spare = SNOW_MEAL * breath.max(0.0);
+            self.find_water(a, g, &phys, &around, moved, speed, spare, dt, rng, totals)
+        } else {
+            0.0
+        };
         let area = self.geo_area(cell);
         let f = a.metabolise(
             g,
             &phys,
             &Conditions {
                 dt,
-                surroundings: surroundings(ctx.climate, ctx.terrain, cell),
+                around,
                 moved,
+                snow_melted,
             },
         );
         change.co2 += f.co2;
@@ -622,7 +705,7 @@ impl<'a> Stepper<'a> {
 
         // Next step: fine enough to notice leaving the cell (where food and
         // footing change), coarse otherwise.
-        let living_cell = (self.geo_area(cell) / std::f64::consts::PI).sqrt() * self.scale;
+        let living_cell = self.living_cell(cell);
         let off = a
             .position
             .dot(ctx.grid.position(cell))
@@ -630,7 +713,10 @@ impl<'a> Stepper<'a> {
             .acos()
             * self.radius;
         let margin = (living_cell - off).max(0.1 * living_cell);
-        let dt_max = (0.5 * margin / speed.max(1e-12)).min(phys.transit / 10.0);
+        let dries = f.evaporated / dt.max(1e-9) / a.water.max(1e-300);
+        let dt_max = (0.5 * margin / speed.max(1e-12))
+            .min(phys.transit / 10.0)
+            .min(DRIES_BY_STEPS / dries.max(1e-300));
         let level = StepLevel::for_max_seconds(dt_max, ctx.finest, ctx.coarsest);
         let q = level.quanta();
         a.level = level.level();
@@ -639,6 +725,115 @@ impl<'a> Stepper<'a> {
             birth: f.birth,
             death: f.death,
         }
+    }
+
+    /// Radius of a cell on the living surface, m.
+    fn living_cell(&self, cell: CellId) -> f64 {
+        (self.geo_area(cell) / std::f64::consts::PI).sqrt() * self.scale
+    }
+
+    /// The air or water around an animal in `cell`.
+    fn around(&self, cell: CellId, life: &Biosphere) -> Around {
+        let i = cell as usize;
+        let (climate, terrain) = (self.ctx.climate, self.ctx.terrain);
+        let temperature = surroundings(climate, terrain, cell);
+        let ocean = terrain.is_ocean(cell);
+        let air_oxygen = self.ctx.planet.atmosphere.o2;
+        let salinity = if ocean {
+            climate.salt.sea_surface(i) * 1e3
+        } else {
+            0.0
+        };
+        let water_oxygen = if ocean {
+            let holds = oxygen_solubility(temperature - 273.15, salinity);
+            life.pool(cell, O2).max(0.0) / self.mixed / holds * OXYGEN_TODAY
+        } else {
+            0.0
+        };
+        let gravity = self.ctx.planet.body.gravity();
+        let most = saturated_column_water(climate.temperature[i], gravity);
+        Around {
+            medium: medium(terrain, cell),
+            temperature,
+            humidity: (climate.vapour[i] / most.max(1e-9)).clamp(0.0, 1.0),
+            air_oxygen,
+            water_oxygen,
+            salinity,
+            iced: ocean && climate.sea_ice[i] > climate.params.ice_cover_thickness,
+        }
+    }
+
+    /// Whether leaves and ground are wet today: with rain or meltwater, or with
+    /// dew. Every animal in a cell has the same weather.
+    fn wet_out(&self, cell: CellId, around: &Around) -> bool {
+        let i = cell as usize;
+        let day = self.ctx.planet.calendar().day_length;
+        let today = (self.ctx.planet_seconds / day) as u64;
+        let rain = 1.0 - (-self.ctx.climate.precipitation[i].max(0.0) / SHOWER).exp();
+        let dew = DEW_LIES * ((around.humidity - DEWY) / (1.0 - DEWY)).clamp(0.0, 1.0);
+        let mut sky = Rng::stream(self.seed, WEATHER_DOMAIN, cell as u64, today);
+        sky.chance(1.0 - (1.0 - rain) * (1.0 - dew))
+    }
+
+    /// Drinks what water the animal comes upon: the sea it swims in, drops
+    /// that lie on everything after rain, and streams, marshes and lakes, as
+    /// often as its wandering leads to them. Where all is frozen, warm bodies
+    /// eat snow, with `spare` W of breath to melt it. Returns the heat that this
+    /// takes, J.
+    #[allow(clippy::too_many_arguments)]
+    fn find_water(
+        &self,
+        a: &mut Animal,
+        g: &AnimalGenome,
+        phys: &Physiology,
+        around: &Around,
+        moved: f64,
+        speed: f64,
+        spare: f64,
+        dt: f64,
+        rng: &mut Rng,
+        totals: &mut AnimalTotals,
+    ) -> f64 {
+        if a.thirst(g) <= 0.0 {
+            return 0.0;
+        }
+        let laps = LAPS * a.lean.powf(0.75) * dt;
+        if around.medium == Medium::Water {
+            totals.drunk += a.drink(g, phys, around.salinity, laps, dt);
+            return 0.0;
+        }
+        let i = a.cell as usize;
+        let climate = self.ctx.climate;
+        let land = &climate.land;
+        if around.temperature < FROZEN {
+            if g.endothermy < 0.5 || a.dormant || climate.snow(i) < SNOWY {
+                return 0.0;
+            }
+            // No faster than its breath can feed the fire that melts it.
+            let warms = MELTS
+                + WATER_HEAT * (a.temperature - 273.15).max(0.0)
+                + SNOW_HEAT * (273.15 - around.temperature);
+            let kg = a.drink(g, phys, 0.0, laps.min(spare * dt / warms), dt);
+            totals.drunk += kg;
+            return kg * warms;
+        }
+        if self.wet_out(a.cell, around) {
+            let drops = DROPS * sweep(phys, speed) * dt;
+            totals.drunk += a.drink(g, phys, 0.0, laps.min(drops), dt);
+        }
+        let places = moved / (PATCHES * self.living_cell(a.cell));
+        let geo = climate.geometry();
+        let fresh = land.wetland[i] + land.streams(geo, i);
+        for (share, salinity) in [
+            (fresh, climate.salt.ground[i]),
+            (land.lake_share[i], climate.salt.lake_salinity[i]),
+        ] {
+            let finds = 1.0 - (1.0 - share.clamp(0.0, 1.0)).powf(places);
+            if finds > 0.0 && rng.chance(finds) {
+                totals.drunk += a.drink(g, phys, salinity * 1e3, laps, dt);
+            }
+        }
+        0.0
     }
 
     /// Eats: food found while searching and handled at the mouth's pace
@@ -658,6 +853,7 @@ impl<'a> Stepper<'a> {
         let cell = a.cell;
         let area = self.geo_area(cell);
         let ocean = self.ctx.terrain.is_ocean(cell);
+        let around = self.around(cell, life);
         let room = (phys.gut_capacity - a.gut.iter().sum::<f64>()).max(0.0);
         if room <= 0.0 {
             return;
@@ -674,7 +870,7 @@ impl<'a> Stepper<'a> {
         ];
         // Biting: the area swept while searching (and by reaching about);
         // crusts on land, but not plankton, can be scraped up.
-        let sweep = 2.0 * phys.reach * (speed + phys.reach / 10.0);
+        let sweep = sweep(phys, speed);
         let found = [
             sweep * offered[0],
             sweep * offered[1],
@@ -712,10 +908,20 @@ impl<'a> Stepper<'a> {
                 intake *= offered[k] / removal;
                 removal = offered[k];
             }
-            let (c, mut n) = match kind {
+            // Its juice, kg m⁻², is as salty as what it grew in.
+            let (c, mut n, juice) = match kind {
                 FoodKind::Leaves => vegetation.graze(cell, phys.reach, removal),
-                FoodKind::Litter => vegetation.take_litter(cell, removal),
-                FoodKind::Microbes => take_microbes(life, cell, ocean, removal),
+                FoodKind::Litter => {
+                    let (c, n) = vegetation.take_litter(cell, removal);
+                    let wet = self.ctx.climate.land.surface_wetness(cell as usize);
+                    let [dry, damp, soaked] = LITTER_WATER;
+                    let holds = dry + damp * around.humidity + soaked * wet;
+                    (c, n, c * DRY_PER_C * holds)
+                }
+                FoodKind::Microbes => {
+                    let (c, n) = take_microbes(life, cell, ocean, removal);
+                    (c, n, c * DRY_PER_C * MICROBE_WATER)
+                }
             };
             if c <= 0.0 {
                 continue;
@@ -732,7 +938,7 @@ impl<'a> Stepper<'a> {
             let n_per_c = n / c;
             let taken = c * area;
             let intake = intake.min(taken);
-            a.eat(kind, intake, n_per_c);
+            a.eat(kind, intake, n_per_c, intake * juice / c, around.salinity);
             totals.eaten[k] += intake;
             totals.removed[k] += taken;
 
@@ -757,6 +963,12 @@ impl<'a> Stepper<'a> {
             );
         }
     }
+}
+
+/// Ground that an animal sweeps with its mouth, m² s⁻¹: what it passes while
+/// searching at `speed` m/s, and what it reaches from where it stands.
+fn sweep(phys: &Physiology, speed: f64) -> f64 {
+    2.0 * phys.reach * (speed + phys.reach / 10.0)
 }
 
 /// The microbes of a cell that animals can get at, with their biomass, mol C

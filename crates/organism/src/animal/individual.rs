@@ -1,18 +1,23 @@
 //! One animal: its body's pools and the energy budget that moves matter
 //! between them (design §7.5). Every joule absorbed ends up stored, burned or
-//! handed to offspring, and every mole of carbon and nitrogen is accounted
-//! for, so the budget can be checked exactly.
+//! handed to offspring, and every mole of carbon and nitrogen and every drop of
+//! water is accounted for, so the budgets can be checked exactly.
 
 use dirtbox_core::Vec3;
 use dirtbox_core::lineage::LineageId;
 use dirtbox_grid::CellId;
 
 use super::body::{
-    BUILD_J_PER_KG, COMPONENTS, ENERGY_PER_C, FAT, FAT_J_PER_C, FAT_KG_PER_C, FIBRE, FoodKind,
-    GLYCOGEN_PER_KG, LEAN_C_PER_KG, LEAN_J_PER_KG, LEAN_N_PER_KG, LEAN_PROTEIN_C, LEAN_SUGAR_C,
-    LIPOGENESIS, PROTEIN, PROTEIN_C_PER_N, PROTEIN_J_PER_C, Physiology, SUGAR, SUGAR_J_PER_C,
+    BODY_TEMPERATURE, BUILD_J_PER_KG, COMPONENTS, ENERGY_PER_C, FAT, FAT_J_PER_C, FAT_KG_PER_C,
+    FIBRE, FoodKind, GLYCOGEN_PER_KG, LEAN_C_PER_KG, LEAN_J_PER_KG, LEAN_N_PER_KG, LEAN_PROTEIN_C,
+    LEAN_SUGAR_C, LIPOGENESIS, Medium, PROTEIN, PROTEIN_C_PER_N, PROTEIN_J_PER_C, Physiology,
+    SUGAR, SUGAR_J_PER_C,
 };
 use super::genome::{AnimalGenome, PartKind};
+use super::water::{
+    self, Around, BODY_HEAT, FAT_WATER, LATENT_HEAT, LEAN_WATER, PROTEIN_WATER, Posture,
+    SUGAR_WATER, WaterLedger,
+};
 
 /// Fat made from a mol C of sugar, mol C (the rest of the carbon is burned).
 pub const FAT_PER_SUGAR: f64 = LIPOGENESIS * SUGAR_J_PER_C / FAT_J_PER_C;
@@ -42,6 +47,27 @@ const EMBRYO_SCALE: f64 = 1.5;
 const EGG_SHARE: f64 = 1e-6;
 /// Mass of young a clutch holds per kg of gonad.
 const CLUTCH_PER_GONAD: f64 = 2.0;
+/// Upkeep of a body that has shut down, relative to one at rest at the same
+/// temperature (Guppy & Withers 1999).
+const DORMANT: f64 = 0.15;
+/// How many times more heat a warm body can let go of by spreading out and
+/// flushing its skin than when it is curled up in the cold.
+const OPENS_UP: f64 = 4.0;
+/// Body temperature above its own at which a warm-blooded animal dies, K.
+const HEAT_STROKE: f64 = 6.0;
+/// Share of the energy in sugar that fermenting it sets free without oxygen.
+const FERMENTS: f64 = 1.0 / 15.0;
+/// Dry matter that holds a mol of carbon, kg.
+pub const DRY_PER_C: f64 = 0.024;
+/// Salts in dry food, as grams of sea salt that pull on water as hard, per mol
+/// of its carbon (leaves are about 8% ash, half of it potassium salts).
+pub const FOOD_SALT: f64 = 0.5;
+/// Time that kidneys take to rid the body of salt, s.
+const KIDNEYS_TAKE: f64 = 3600.0;
+/// Share of its water that a body keeps back from growth.
+const KEPT_FROM_GROWTH: f64 = 0.8;
+/// Share of the water it can lose that must still be there for full strength.
+const FULL_STRENGTH: f64 = 0.5;
 
 /// A clutch of offspring being built, carried by its parent until they are
 /// ready. Amounts are totals for the clutch.
@@ -89,6 +115,24 @@ impl Brood {
     pub fn energy(&self) -> f64 {
         self.lean * LEAN_J_PER_KG + self.glycogen * SUGAR_J_PER_C + self.fat * FAT_J_PER_C
     }
+
+    /// Water in their tissue, kg.
+    pub fn water(&self) -> f64 {
+        self.lean * LEAN_WATER
+    }
+
+    /// Water that burning them would form, kg.
+    fn bound_water(&self) -> f64 {
+        bound_water(self.lean, self.glycogen, self.fat, 0.0)
+    }
+}
+
+/// Water that burning `lean` kg of dry lean tissue and stores of glycogen, fat
+/// and amino acids (mol C) would form, kg.
+fn bound_water(lean: f64, glycogen: f64, fat: f64, amino: f64) -> f64 {
+    (lean * LEAN_PROTEIN_C + amino) * PROTEIN_WATER
+        + (lean * LEAN_SUGAR_C + glycogen) * SUGAR_WATER
+        + fat * FAT_WATER
 }
 
 /// Where an animal's energy (J) and carbon (mol C) went over its life.
@@ -106,6 +150,10 @@ pub struct Ledger {
     pub moving: f64,
     /// Building tissue and turning sugar into fat.
     pub building: f64,
+    /// Making urea or uric acid, and moving salt against its gradient.
+    pub balancing: f64,
+    /// Wasted by fermenting sugar for want of oxygen.
+    pub fermenting: f64,
     /// Surplus burned off when every store was full.
     pub surplus: f64,
     /// Handed to offspring.
@@ -122,7 +170,13 @@ pub struct Ledger {
 impl Ledger {
     /// Energy spent on living (everything but storage and offspring), J.
     pub fn spent(&self) -> f64 {
-        self.resting + self.heating + self.moving + self.building + self.surplus
+        self.resting
+            + self.heating
+            + self.moving
+            + self.building
+            + self.balancing
+            + self.fermenting
+            + self.surplus
     }
 }
 
@@ -132,6 +186,25 @@ pub enum Death {
     Starved,
     /// Ageing damage caught up with it.
     Aged,
+    /// Lost too much of its water.
+    Dried,
+    /// Could not shed its heat.
+    Overheated,
+    /// Ran out of sugar to ferment without oxygen.
+    Suffocated,
+}
+
+impl Death {
+    /// How many died of it, in words: "12 starved".
+    pub fn label(self) -> &'static str {
+        match self {
+            Death::Starved => "starved",
+            Death::Aged => "of age",
+            Death::Dried => "dried out",
+            Death::Overheated => "of heat",
+            Death::Suffocated => "suffocated",
+        }
+    }
 }
 
 /// What happens to the world in one step of an animal's metabolism.
@@ -144,6 +217,8 @@ pub struct Flows {
     pub faeces_n: f64,
     /// Nitrogen excreted as urea or ammonia, mol N.
     pub excreted_n: f64,
+    /// Water lost to the air, kg.
+    pub evaporated: f64,
     /// An offspring ready to be born.
     pub birth: Option<Brood>,
     pub death: Option<Death>,
@@ -154,10 +229,11 @@ pub struct Flows {
 pub struct Conditions {
     /// Step length, s.
     pub dt: f64,
-    /// Temperature of the air or water around the body, K.
-    pub surroundings: f64,
+    pub around: Around,
     /// Distance moved in the step, m.
     pub moved: f64,
+    /// Heat that snow took to melt and warm up inside it, J.
+    pub snow_melted: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +262,11 @@ pub struct Animal {
     /// Food in the gut by component, mol C.
     pub gut: [f64; COMPONENTS],
     pub brood: Brood,
+    /// Water in the body, kg, and salt in it, g.
+    pub water: f64,
+    pub salt: f64,
+    /// Whether it has shut down to wait for water.
+    pub dormant: bool,
     /// Age, s.
     pub age: f64,
     /// Ageing damage (1 ≈ a typical life's worth), the hazard built up from
@@ -196,6 +277,7 @@ pub struct Animal {
     /// Body temperature, K.
     pub temperature: f64,
     pub ledger: Ledger,
+    pub waters: WaterLedger,
 }
 
 impl AnimalGenome {
@@ -233,7 +315,7 @@ impl AnimalGenome {
 }
 
 impl Animal {
-    /// A new animal made from `brood`.
+    /// A new animal made from `brood`, with `fluids` g/kg of salt in its water.
     #[allow(clippy::too_many_arguments)]
     pub fn born(
         serial: u64,
@@ -243,6 +325,7 @@ impl Animal {
         heading: Vec3,
         cell: CellId,
         brood: Brood,
+        fluids: f64,
         fate: f64,
         temperature: f64,
         now: u64,
@@ -264,6 +347,9 @@ impl Animal {
             amino: 0.0,
             gut: [0.0; COMPONENTS],
             brood: Brood::default(),
+            water: brood.water(),
+            salt: brood.water() * fluids,
+            dormant: false,
             age: 0.0,
             damage: 0.0,
             hazard: 0.0,
@@ -274,12 +360,64 @@ impl Animal {
                 born_carbon: brood.carbon(),
                 ..Ledger::default()
             },
+            waters: WaterLedger {
+                born: brood.water(),
+                ..WaterLedger::default()
+            },
         }
     }
 
     /// Body mass, kg.
     pub fn mass(&self) -> f64 {
-        self.lean + self.fat * FAT_KG_PER_C
+        self.lean * (1.0 - LEAN_WATER) + self.water + self.fat * FAT_KG_PER_C
+    }
+
+    /// Water that its tissues hold when it lacks none, kg.
+    pub fn full_water(&self) -> f64 {
+        self.lean * LEAN_WATER
+    }
+
+    /// Water in the body and its brood, kg.
+    pub fn all_water(&self) -> f64 {
+        self.water + self.brood.water()
+    }
+
+    /// Salt in its body fluids, g/kg.
+    pub fn saltiness(&self) -> f64 {
+        self.salt / self.water.max(1e-300)
+    }
+
+    /// Water in its cells, relative to their fill. They shrink when the body
+    /// loses water, and just as much when the fluid around them grows saltier.
+    pub fn cells_full(&self, g: &AnimalGenome) -> f64 {
+        let volume = self.water / self.full_water().max(1e-300);
+        volume.min(g.fluids as f64 / self.saltiness().max(1e-300))
+    }
+
+    /// How much is left of the water that it can lose and live, 0–1.
+    pub fn water_left(&self, g: &AnimalGenome) -> f64 {
+        let short = 1.0 - self.cells_full(g);
+        1.0 - short.max(0.0) / g.drying.max(1e-3) as f64
+    }
+
+    /// Water that it would drink if it could, kg: enough to fill its cells.
+    pub fn thirst(&self, g: &AnimalGenome) -> f64 {
+        let fill = self.full_water().max(self.salt / g.fluids as f64);
+        (fill - self.water).max(0.0)
+    }
+
+    /// Strength of a thirsty body, 0–1: it falls once half of the water that it
+    /// can spare is gone.
+    pub fn vigour(&self, g: &AnimalGenome) -> f64 {
+        (self.water_left(g) / FULL_STRENGTH).clamp(0.0, 1.0)
+    }
+
+    pub fn posture(&self) -> Posture {
+        if self.dormant {
+            Posture::Dormant
+        } else {
+            Posture::Awake
+        }
     }
 
     /// Carbon in the body (with gut contents and brood), mol C.
@@ -308,13 +446,22 @@ impl Animal {
             + self.brood.energy()
     }
 
-    /// Whether its stores are full (it has no appetite).
-    pub fn sated(&self, phys: &Physiology) -> bool {
-        self.glycogen >= phys.glycogen_capacity && self.fat >= phys.fat_capacity
+    /// Whether it has no appetite: what its gut still holds will pay its upkeep
+    /// until it is digested, and fill its stores of energy and of protein.
+    pub fn sated(&self, g: &AnimalGenome, phys: &Physiology) -> bool {
+        let upkeep = phys.resting * Physiology::thermal_factor(g, self.temperature) * phys.transit;
+        let room = (phys.glycogen_capacity - self.glycogen) * SUGAR_J_PER_C
+            + (phys.fat_capacity - self.fat) * FAT_J_PER_C;
+        let coming: f64 = (0..COMPONENTS)
+            .map(|k| self.gut[k] * phys.absorption[k] * ENERGY_PER_C[k])
+            .sum();
+        let protein = self.amino + self.gut[PROTEIN] * phys.absorption[PROTEIN];
+        coming >= room + upkeep && protein >= phys.amino_capacity
     }
 
-    /// Swallows `carbon` mol C of food holding `n_per_c` mol N per mol C.
-    pub fn eat(&mut self, kind: FoodKind, carbon: f64, n_per_c: f64) {
+    /// Swallows `carbon` mol C of food holding `n_per_c` mol N per mol C, with
+    /// `juice` kg of water that has `salinity` g/kg of salt in it.
+    pub fn eat(&mut self, kind: FoodKind, carbon: f64, n_per_c: f64, juice: f64, salinity: f64) {
         if carbon <= 0.0 {
             return;
         }
@@ -322,6 +469,36 @@ impl Animal {
             *g += carbon * s;
         }
         self.ledger.eaten_carbon += carbon;
+        self.water += juice;
+        self.salt += carbon * FOOD_SALT + juice * salinity;
+        self.waters.food += juice;
+    }
+
+    /// Drinks up to `most` kg of water with `salinity` g/kg of salt, over `dt`
+    /// s, until it has all the water that it needs. It leaves water so salty
+    /// that shedding the salt would cost it more water than it gains. Returns
+    /// what it drank, kg.
+    pub fn drink(
+        &mut self,
+        g: &AnimalGenome,
+        phys: &Physiology,
+        salinity: f64,
+        most: f64,
+        dt: f64,
+    ) -> f64 {
+        let mut kg = self.thirst(g).min(most);
+        if kg <= 0.0 {
+            return 0.0;
+        }
+        if salinity >= phys.water.loops * self.saltiness().max(g.fluids as f64) {
+            // Salt that it lacks, or that its glands can shed.
+            let lacks = g.fluids as f64 * self.full_water() - self.salt;
+            kg = kg.min((lacks.max(0.0) + phys.water.pumps * dt) / salinity);
+        }
+        self.water += kg;
+        self.salt += kg * salinity;
+        self.waters.drunk += kg;
+        kg
     }
 
     /// Digests, pays upkeep, grows, breeds and ages over one step.
@@ -332,10 +509,14 @@ impl Animal {
             return f;
         }
         let start = self.ledger;
+        let (works, around) = (&phys.water, &c.around);
+        let posture = self.posture();
+        let pace = if self.dormant { DORMANT } else { 1.0 };
+        let mut bound = self.bound_water();
 
         // Digestion: food leaves the gut over its transit time; what the gut
         // absorbs feeds the stores, the rest is dung.
-        let pass = 1.0 - (-dt / phys.transit.max(1.0)).exp();
+        let pass = 1.0 - (-dt * pace / phys.transit.max(1.0)).exp();
         #[allow(clippy::needless_range_loop)]
         for k in 0..COMPONENTS {
             let out = self.gut[k] * pass;
@@ -347,37 +528,85 @@ impl Animal {
             }
             self.ledger.absorbed += absorbed * ENERGY_PER_C[k];
             match k {
-                SUGAR | FIBRE => self.glycogen += absorbed,
-                PROTEIN => self.amino += absorbed,
-                FAT => self.fat += absorbed,
+                SUGAR | FIBRE => {
+                    self.glycogen += absorbed;
+                    bound += absorbed * SUGAR_WATER;
+                }
+                PROTEIN => {
+                    self.amino += absorbed;
+                    bound += absorbed * PROTEIN_WATER;
+                }
+                FAT => {
+                    self.fat += absorbed;
+                    bound += absorbed * FAT_WATER;
+                }
                 _ => {}
             }
         }
 
-        // Upkeep. Warm-blooded bodies hold 37 °C and burn extra heat when
-        // their own heat leaks away faster than they make it; cold-blooded
-        // ones sit a little above their surroundings and run at whatever
-        // pace that temperature allows.
+        // Upkeep. Warm-blooded bodies hold 37 °C: they burn extra heat when
+        // their own leaks away faster than they make it, and evaporate water
+        // when it doesn't leak fast enough. Cold-blooded ones, and all that
+        // have shut down, take the temperature of their surroundings, less what
+        // their wet skin cools them, and run at whatever pace that allows.
         let moving = phys.transport_cost * phys.mass * c.moved;
         let moving_power = moving / dt;
-        let (temperature, resting, heating) = if g.endothermy >= 0.5 {
+        let warm = g.endothermy >= 0.5 && !self.dormant;
+        let (resting, heating, mut sweat) = if warm {
             let made = phys.resting + moving_power;
-            let loss = phys.conductance * (super::body::BODY_TEMPERATURE - c.surroundings);
-            (
-                super::body::BODY_TEMPERATURE,
-                phys.resting,
-                (loss - made).max(0.0),
-            )
+            let body = self.temperature.max(BODY_TEMPERATURE);
+            let wet = (works.through_skin(body, around, posture)
+                + works.in_breath(made, body, around, posture))
+                * LATENT_HEAT
+                + c.snow_melted / dt;
+            let cooler = BODY_TEMPERATURE - around.temperature;
+            let heating = (phys.conductance * cooler + wet - made).max(0.0);
+            let mut sweat = 0.0;
+            self.temperature = BODY_TEMPERATURE;
+            if heating <= 0.0 {
+                let opened = phys.conductance
+                    * match around.medium {
+                        Medium::Land => OPENS_UP,
+                        Medium::Water => 1.0,
+                    };
+                let most = works.sweats(body, around);
+                let excess = (made - wet - opened * cooler).max(0.0);
+                if body > BODY_TEMPERATURE || excess > most * LATENT_HEAT {
+                    // It warms, or cools down again, toward the temperature at
+                    // which it would shed all that it makes.
+                    let rest =
+                        around.temperature + (made - wet - most * LATENT_HEAT) / opened.max(1e-12);
+                    let fades = (-opened * dt / (BODY_HEAT * phys.mass)).exp();
+                    self.temperature = (rest + (body - rest) * fades).max(BODY_TEMPERATURE);
+                    sweat = most;
+                } else {
+                    sweat = excess / LATENT_HEAT;
+                }
+            }
+            (phys.resting, heating, sweat)
         } else {
-            let guess = phys.resting * Physiology::thermal_factor(g, c.surroundings);
-            let t = c.surroundings + (guess + moving_power) / phys.conductance.max(1e-9);
-            (t, phys.resting * Physiology::thermal_factor(g, t), 0.0)
+            let rest = phys.resting * pace;
+            let guess = rest * Physiology::thermal_factor(g, around.temperature);
+            self.temperature =
+                works.settles_at(guess + moving_power, phys.conductance, around, posture);
+            (
+                rest * Physiology::thermal_factor(g, self.temperature),
+                0.0,
+                0.0,
+            )
         };
-        self.temperature = temperature;
         self.ledger.resting += resting * dt;
         self.ledger.heating += heating * dt;
         self.ledger.moving += moving;
-        self.burn((resting + heating) * dt + moving, &mut f);
+        let need = (resting + heating) * dt + moving;
+        let breathed = works.breathes(around, posture) * dt;
+        let gasping = self.ferment((need - breathed).max(0.0), &mut f);
+        // Fat that finds no room in its stores is the first to burn.
+        let spare_fat = (self.fat - phys.fat_capacity).max(0.0);
+        let fat = spare_fat.min((need - gasping.0) / FAT_J_PER_C);
+        self.fat -= fat;
+        f.co2 += fat;
+        self.burn(need - gasping.0 - fat * FAT_J_PER_C, &mut f);
 
         // Free amino acids beyond what the body holds are stripped of their
         // nitrogen and kept as sugar.
@@ -388,17 +617,23 @@ impl Animal {
 
         // Growth and breeding, paid from sugar above the reserve.
         let adult = g.adult_lean();
-        let capacity =
-            g.growth_rate as f64 * GROWTH_SCALE * resting / (LEAN_J_PER_KG + BUILD_J_PER_KG);
+        let grows = g.growth_rate as f64 / g.growth_upkeep() * GROWTH_SCALE * resting;
+        let capacity = grows / (LEAN_J_PER_KG + BUILD_J_PER_KG);
         let size_room = (1.0 - (self.lean / adult).powf(0.25)).max(0.0);
-        let grow = self.buildable(phys, capacity * size_room * dt);
+        // Building takes oxygen and water too.
+        let breath_left = (breathed - need).max(0.0) / BUILD_J_PER_KG;
+        let grow = if self.dormant {
+            0.0
+        } else {
+            self.buildable(phys, (capacity * size_room * dt).min(breath_left))
+        };
         if grow > 0.0 {
             self.build(grow, &mut f);
             self.lean += grow;
         }
         let gonads = phys.lean_shares[PartKind::Gonad.index()];
-        if self.lean >= g.maturity as f64 * adult && gonads > 0.0 {
-            self.breed(g, phys, resting, gonads, dt, &mut f);
+        if self.lean >= g.maturity as f64 * adult && gonads > 0.0 && !self.dormant {
+            self.breed(g, phys, grows, gonads, dt, &mut f);
         }
 
         // Sugar beyond the glycogen store becomes fat; once fat is full too,
@@ -422,6 +657,42 @@ impl Animal {
             self.ledger.surplus += over * FAT_J_PER_C;
         }
 
+        // Water: what evaporates, what soaks in or is drawn out, and the urine
+        // that waste and salt need.
+        let forms = g.waste_forms();
+        let costs: f64 = forms
+            .iter()
+            .zip(water::WASTE_COSTS)
+            .map(|(s, c)| s * c)
+            .sum();
+        self.balance(costs * f.excreted_n, &mut f);
+        let skin = works.through_skin(self.temperature, around, posture) * dt;
+        let breath =
+            works.in_breath((need - gasping.0) / dt, self.temperature, around, posture) * dt;
+        sweat *= dt;
+        let dung = f.faeces_c * DRY_PER_C * works.dung;
+        self.water -= skin + breath + sweat + dung;
+        let soaked = self.soak(phys, around, posture, dt, &mut f);
+        let urine = self.urinate(g, phys, around.medium, forms, dt, &mut f);
+        let made = bound - self.bound_water() - f.birth.map_or(0.0, |b| b.bound_water());
+        self.water += made;
+        let w = &mut self.waters;
+        w.skin += skin;
+        w.breath += breath;
+        w.sweat += sweat;
+        w.dung += dung;
+        w.soaked += soaked;
+        w.urine += urine;
+        w.made += made;
+        f.evaporated = skin + breath + sweat;
+        let left = self.water_left(g);
+        let ready = g.dormancy as f64;
+        self.dormant = if self.dormant {
+            left < 0.5 * (1.0 + ready)
+        } else {
+            left.max(0.0) < ready
+        };
+
         // Ageing: damage builds with the energy turned over per kg, less
         // what repair undoes; the hazard of dying rises exponentially with
         // it (Gompertz).
@@ -434,6 +705,12 @@ impl Animal {
         self.peak_lean = self.peak_lean.max(self.lean);
         if self.lean < STARVATION_LIMIT * self.peak_lean {
             f.death = Some(Death::Starved);
+        } else if left <= 0.0 {
+            f.death = Some(Death::Dried);
+        } else if gasping.1 {
+            f.death = Some(Death::Suffocated);
+        } else if warm && self.temperature > BODY_TEMPERATURE + HEAT_STROKE {
+            f.death = Some(Death::Overheated);
         } else if self.hazard >= self.fate {
             f.death = Some(Death::Aged);
         }
@@ -442,13 +719,14 @@ impl Animal {
         f
     }
 
-    /// Builds a clutch: embryos grow by their own metabolic law, then the
-    /// parent provisions them from its spare stores, then they are born.
+    /// Builds a clutch: embryos grow by their own metabolic law at the pace of
+    /// the parent, whose tissue `grows` with up to so many W, then the parent
+    /// provisions them from its spare stores, then they are born.
     fn breed(
         &mut self,
         g: &AnimalGenome,
         phys: &Physiology,
-        resting: f64,
+        grows: f64,
         gonads: f64,
         dt: f64,
         f: &mut Flows,
@@ -463,6 +741,7 @@ impl Animal {
                 return;
             }
             self.build(egg, f);
+            self.give_water(g, egg);
             self.brood = Brood {
                 count,
                 lean: egg,
@@ -479,13 +758,14 @@ impl Animal {
         };
         if self.brood.lean < needs.lean {
             let embryo = self.brood.lean / n;
-            let per_power = resting / self.lean.max(1e-12).powf(0.75);
+            let per_power = grows / self.lean.max(1e-12).powf(0.75);
             let room = (1.0 - (embryo / (1.1 * one.lean)).powf(0.25)).max(0.0);
-            let rate = n * EMBRYO_SCALE * GROWTH_SCALE * per_power * embryo.powf(0.75) * room
+            let rate = n * EMBRYO_SCALE * per_power * embryo.powf(0.75) * room
                 / (LEAN_J_PER_KG + BUILD_J_PER_KG);
             let b = self.buildable(phys, (rate * dt).min(needs.lean - self.brood.lean));
             if b > 0.0 {
                 self.build(b, f);
+                self.give_water(g, b);
                 self.brood.lean += b;
             }
             return;
@@ -504,8 +784,109 @@ impl Animal {
             let brood = std::mem::take(&mut self.brood);
             self.ledger.offspring += brood.energy();
             self.ledger.passed_on += brood.carbon();
+            self.waters.passed_on += brood.water();
             f.birth = Some(brood);
         }
+    }
+
+    /// Water that burning the body's stores and tissue would form, kg.
+    fn bound_water(&self) -> f64 {
+        bound_water(self.lean, self.glycogen, self.fat, self.amino) + self.brood.bound_water()
+    }
+
+    /// Water and salt for `kg` of an embryo's tissue.
+    fn give_water(&mut self, g: &AnimalGenome, kg: f64) {
+        let water = kg * LEAN_WATER;
+        self.water -= water;
+        self.salt = (self.salt - water * g.fluids as f64).max(0.0);
+    }
+
+    /// Water that flows in or out through skin and gills in the sea or a lake
+    /// within `dt` s, kg. Salt that floods out with what flows in has to be
+    /// won back.
+    fn soak(
+        &mut self,
+        phys: &Physiology,
+        around: &Around,
+        posture: Posture,
+        dt: f64,
+        f: &mut Flows,
+    ) -> f64 {
+        let fluids = self.saltiness();
+        let mut kg = phys.water.soaks(fluids, around, posture) * dt;
+        if around.salinity > 0.0 {
+            // Guard: the flow stops when both sides are as salty.
+            let even = self.salt / around.salinity - self.water;
+            kg = kg.clamp(even.min(0.0), even.max(0.0));
+        }
+        self.water += kg;
+        self.balance(kg.max(0.0) * fluids * water::PUMPING, f);
+        kg
+    }
+
+    /// Passes the water that waste nitrogen and spare salt need to leave with,
+    /// and any that the body holds beyond its fill. Returns the urine, kg.
+    fn urinate(
+        &mut self,
+        g: &AnimalGenome,
+        phys: &Physiology,
+        medium: Medium,
+        forms: [f64; 3],
+        dt: f64,
+        f: &mut Flows,
+    ) -> f64 {
+        let full = self.full_water();
+        let nitrogen = f.excreted_n;
+        let [ammonia, urea, uric] = forms.map(|s| s * nitrogen);
+        // In water, ammonia slips out through skin and gills.
+        let diluted = match medium {
+            Medium::Land => ammonia * water::AMMONIA_WATER,
+            Medium::Water => 0.0,
+        } + uric * water::URIC_WATER;
+        let loops = phys.water.loops;
+        let strongest = loops * self.saltiness().max(g.fluids as f64);
+        let waste = diluted + urea * water::UREA_PULLS / strongest;
+        let mut salt = (self.salt - g.fluids as f64 * full).max(0.0);
+        // Spare water takes salt along for nothing.
+        let spare = (self.water - full - waste).max(0.0);
+        let mut leaves = salt.min(spare * strongest);
+        salt -= leaves;
+        // Glands shed what is left without water, and kidneys that make urine
+        // saltier than the body fluids with some. Others would lose as much
+        // water as they win.
+        let shed = salt.min(phys.water.pumps * dt);
+        salt -= shed;
+        let passed = salt * -(-(1.0 - 1.0 / loops) * dt / KIDNEYS_TAKE).exp_m1();
+        leaves += passed;
+        let urine = (waste + passed / strongest)
+            .max(self.water - full)
+            .min(self.water.max(0.0));
+        self.water -= urine;
+        self.salt -= leaves + shed;
+        self.balance(shed * water::PUMPING, f);
+        urine
+    }
+
+    /// Pays `joules` for keeping its water, salt and nitrogen in balance.
+    fn balance(&mut self, joules: f64, f: &mut Flows) {
+        if joules > 0.0 {
+            self.ledger.balancing += joules;
+            self.burn(joules, f);
+        }
+    }
+
+    /// Finds `short` J without oxygen by fermenting sugar, which wastes most of
+    /// it. Returns what it found, J, and whether it ran out.
+    fn ferment(&mut self, short: f64, f: &mut Flows) -> (f64, bool) {
+        if short <= 0.0 {
+            return (0.0, false);
+        }
+        let wanted = short / (SUGAR_J_PER_C * FERMENTS);
+        let taken = wanted.min(self.glycogen.max(0.0));
+        self.glycogen -= taken;
+        f.co2 += taken;
+        self.ledger.fermenting += taken * SUGAR_J_PER_C * (1.0 - FERMENTS);
+        (taken * SUGAR_J_PER_C * FERMENTS, taken < wanted)
     }
 
     /// Pays `need` J from glycogen, then fat, then free amino acids, then by
@@ -559,9 +940,11 @@ impl Animal {
     /// How much lean tissue (kg, up to `wanted`) the stores can pay for.
     fn buildable(&self, phys: &Physiology, wanted: f64) -> f64 {
         let spare = (self.glycogen - RESERVE * phys.glycogen_capacity).max(0.0);
+        let water = self.water - KEPT_FROM_GROWTH * self.full_water();
         wanted
             .min(self.amino.max(0.0) / LEAN_PROTEIN_C)
             .min(spare / SUGAR_PER_KG_BUILT)
+            .min(water / LEAN_WATER)
             .max(0.0)
     }
 
@@ -577,7 +960,6 @@ impl Animal {
 
 #[cfg(test)]
 mod tests {
-    use super::super::body::Medium;
     use super::*;
 
     fn newborn(g: &AnimalGenome) -> Animal {
@@ -589,29 +971,61 @@ mod tests {
             Vec3::new(0.0, 1.0, 0.0),
             0,
             g.offspring_needs(),
+            g.fluids as f64,
             1e9,
             300.0,
             0,
         )
     }
 
-    /// Feeds an animal leaves on demand (up to its gut) for `days`.
+    /// Water in leaves, kg per mol of their carbon.
+    const JUICE: f64 = 0.06;
+
+    /// Feeds an animal leaves on demand (up to its gut) for `days`, with water
+    /// to drink, in mild air.
     fn raise(a: &mut Animal, g: &AnimalGenome, days: f64, dt: f64, fed: bool) -> Vec<Flows> {
+        let around = Around::air(288.0, 0.7);
+        keep(a, g, &around, days, dt, fed.then_some(JUICE), Some(0.0))
+    }
+
+    /// Keeps an animal in `around` for `days`: on leaves with so much water in
+    /// them, kg per mol C, and by water with so much salt in it, g/kg.
+    fn keep(
+        a: &mut Animal,
+        g: &AnimalGenome,
+        around: &Around,
+        days: f64,
+        dt: f64,
+        leaves: Option<f64>,
+        water: Option<f64>,
+    ) -> Vec<Flows> {
         let mut out = Vec::new();
         let steps = (days * 86_400.0 / dt) as usize;
         for _ in 0..steps {
-            let phys = Physiology::new(g, a.lean, a.fat, Medium::Land, 1.0);
-            if fed && !a.sated(&phys) {
+            let phys = Physiology::new(g, a.lean, a.fat, around.medium, 1.0);
+            if let Some(juice) = leaves
+                && !a.sated(g, &phys)
+                && !a.dormant
+            {
                 let room = (phys.gut_capacity - a.gut.iter().sum::<f64>()).max(0.0);
-                a.eat(FoodKind::Leaves, room.min(phys.bite_rate * dt), 1.0 / 25.0);
+                let bite = room.min(phys.bite_rate * dt * a.vigour(g));
+                a.eat(FoodKind::Leaves, bite, 1.0 / 25.0, bite * juice, 0.0);
+            }
+            if let Some(salinity) = water {
+                a.drink(g, &phys, salinity, f64::MAX, dt);
             }
             let f = a.metabolise(
                 g,
                 &phys,
                 &Conditions {
                     dt,
-                    surroundings: 288.0,
-                    moved: 0.2 * dt,
+                    around: *around,
+                    moved: if phys.top_speed > 0.0 && !a.dormant {
+                        0.03 * phys.top_speed * dt
+                    } else {
+                        0.0
+                    },
+                    snow_melted: 0.0,
                 },
             );
             let dead = f.death.is_some();
@@ -636,6 +1050,13 @@ mod tests {
         assert!(
             (carbon_in - carbon_out).abs() < 1e-9 * carbon_in,
             "carbon {carbon_in} vs {carbon_out}"
+        );
+        let w = &a.waters;
+        let kept = a.all_water() + w.lost();
+        assert!(
+            (w.gained() - kept).abs() < 1e-9 * w.gained(),
+            "water {} vs {kept}",
+            w.gained()
         );
     }
 
@@ -680,9 +1101,267 @@ mod tests {
         a.peak_lean = lean;
         a.fat = g.fat_capacity(lean);
         a.glycogen = GLYCOGEN_PER_KG * lean;
+        a.water = a.full_water();
+        a.salt = a.water * g.fluids as f64;
+        a.waters.born = a.water;
         a.ledger.inherited = a.energy();
         a.ledger.born_carbon = a.carbon();
         a
+    }
+
+    /// How a full-grown animal fares over `days`: how long it lived, what killed
+    /// it if anything did, and the animal.
+    fn fares(
+        g: &AnimalGenome,
+        around: Around,
+        days: f64,
+        leaves: Option<f64>,
+        water: Option<f64>,
+    ) -> (f64, Option<Death>, Animal) {
+        const STEP: f64 = 300.0;
+        let mut a = adult(g);
+        let flows = keep(&mut a, g, &around, days, STEP, leaves, water);
+        check_ledger(&a);
+        let lived = flows.len() as f64 * STEP / 86_400.0;
+        (lived, flows.last().unwrap().death, a)
+    }
+
+    fn celsius(t: f64) -> f64 {
+        273.15 + t
+    }
+
+    #[test]
+    fn a_snail_dries_out_in_dry_air_unless_it_shuts_itself_in() {
+        let restless = AnimalGenome {
+            dormancy: 0.0,
+            ..AnimalGenome::grazer()
+        };
+        let lasts = |g: &AnimalGenome, humidity: f64| {
+            fares(
+                g,
+                Around::air(celsius(15.0), humidity),
+                90.0,
+                Some(JUICE),
+                None,
+            )
+        };
+        // With leaves to eat but nothing to drink.
+        let (dry, death, _) = lasts(&restless, 0.3);
+        assert_eq!(death, Some(Death::Dried));
+        assert!((2.0..12.0).contains(&dry), "{dry} days");
+        let (damp, _, _) = lasts(&restless, 0.95);
+        assert!(damp > 6.0 * dry, "{damp} days against {dry}");
+        // One that can shut its door waits for months (Schmidt-Nielsen et al.
+        // 1971).
+        let (_, death, waiting) = lasts(&AnimalGenome::grazer(), 0.3);
+        assert_eq!(death, None);
+        assert!(waiting.dormant && waiting.water_left(&AnimalGenome::grazer()) > 0.1);
+        // Its first drink wakes it.
+        let g = AnimalGenome::grazer();
+        let mut a = waiting;
+        let mild = Around::air(celsius(15.0), 0.9);
+        keep(&mut a, &g, &mild, 1.0, 300.0, Some(JUICE), Some(0.0));
+        assert!(!a.dormant);
+    }
+
+    #[test]
+    fn deer_drink_as_much_as_deer_do_and_die_of_thirst_in_days() {
+        let g = AnimalGenome::browser();
+        let turnover = |t: f64| {
+            let (_, death, a) = fares(
+                &g,
+                Around::air(celsius(t), 0.5),
+                20.0,
+                Some(JUICE),
+                Some(0.0),
+            );
+            assert_eq!(death, None);
+            (a.waters.drunk + a.waters.food + a.waters.made) / a.mass() / 20.0
+        };
+        // Grazers and browsers of its size turn over 5–10% of their mass a day in
+        // mild weather, and twice that in heat (Nagy & Peterson 1988).
+        let mild = turnover(15.0);
+        assert!((0.04..0.10).contains(&mild), "{mild}");
+        let hot = turnover(38.0);
+        assert!(hot > 1.4 * mild, "{hot} against {mild}");
+        // In a hot, dry desert it lasts a few days on leaves alone, and not much
+        // less on nothing.
+        let desert = Around::air(celsius(38.0), 0.15);
+        let (thirsty, death, _) = fares(&g, desert, 60.0, Some(JUICE), None);
+        assert_eq!(death, Some(Death::Dried));
+        assert!((2.0..8.0).contains(&thirsty), "{thirsty} days");
+    }
+
+    #[test]
+    fn a_body_built_for_the_desert_lives_without_drinking() {
+        // The leaves of dry places hold little water: 55%.
+        let (air, dry_leaves) = (Around::air(celsius(28.0), 0.25), 0.03);
+        let plain = AnimalGenome {
+            adult_mass: 3.0,
+            offspring_mass: 0.2,
+            ..AnimalGenome::browser()
+        };
+        let desert = AnimalGenome::desert_hare();
+        let (days, death, _) = fares(&plain, air, 120.0, Some(dry_leaves), None);
+        assert_eq!(death, Some(Death::Dried), "after {days} days");
+        let (_, death, a) = fares(&desert, air, 120.0, Some(dry_leaves), None);
+        assert_eq!(death, None);
+        assert!(a.water_left(&desert) > 0.5, "{}", a.water_left(&desert));
+        assert_eq!(a.waters.drunk, 0.0);
+    }
+
+    /// A fish of 1 kg with a third of the sea's salt in its body.
+    fn fish(pumps: f32) -> AnimalGenome {
+        let mut g = AnimalGenome {
+            adult_mass: 1.0,
+            offspring_mass: 0.01,
+            endothermy: 0.0,
+            temp_optimum: 288.0,
+            waste: 0.0,
+            ..AnimalGenome::browser()
+        };
+        g.parts
+            .retain(|p| !matches!(p.kind, PartKind::Lung | PartKind::Leg));
+        for p in &mut g.parts {
+            match p.kind {
+                PartKind::Integument => (p.a, p.b) = (0.0, 0.6),
+                PartKind::Kidney => p.a = 0.0,
+                _ => {}
+            }
+        }
+        let part = |kind, weight, b| super::super::genome::PartGene {
+            kind,
+            weight,
+            a: 0.0,
+            b,
+        };
+        g.parts.push(part(PartKind::Fin, 0.08, 0.0));
+        g.parts.push(part(PartKind::Gill, 0.03, pumps));
+        g
+    }
+
+    #[test]
+    fn sea_and_river_are_apart_for_those_who_cannot_pump_salt() {
+        let cool = celsius(15.0);
+        let share = |a: &Animal| a.ledger.balancing / a.ledger.resting;
+        // Ditchwater floods in; pumping salt back costs a few percent.
+        let river = Around::water(cool, 0.1);
+        let (_, death, a) = fares(&fish(0.0), river, 60.0, Some(JUICE), Some(0.1));
+        assert_eq!(death, None);
+        assert!(
+            a.waters.soaked > 0.0 && (0.005..0.3).contains(&share(&a)),
+            "{}",
+            share(&a)
+        );
+        // The sea draws the water out of it, and drinking only makes it worse.
+        let sea = Around::water(cool, 35.0);
+        let (days, death, _) = fares(&fish(0.0), sea, 60.0, Some(JUICE), Some(35.0));
+        assert_eq!(death, Some(Death::Dried), "after {days} days");
+        assert!(days < 15.0, "{days}");
+        // With salt pumps in its gills it drinks the sea, and pays.
+        let (_, death, b) = fares(&fish(0.6), sea, 60.0, Some(JUICE), Some(35.0));
+        assert_eq!(death, None);
+        assert!(b.waters.soaked < 0.0 && b.waters.drunk > 0.0);
+        assert!(
+            share(&b) > 1.5 * share(&a),
+            "{} against {}",
+            share(&b),
+            share(&a)
+        );
+        // A body as salty as the sea pays nothing there.
+        let salty = AnimalGenome {
+            fluids: 35.0,
+            ..fish(0.0)
+        };
+        let (_, death, c) = fares(&salty, sea, 60.0, Some(JUICE), Some(35.0));
+        assert_eq!(death, None);
+        assert!(c.waters.soaked.abs() < 0.01 * a.waters.soaked);
+    }
+
+    #[test]
+    fn sweat_fails_in_hot_air_that_is_full_of_water() {
+        let g = AnimalGenome::browser();
+        let at = |t: f64, humidity: f64| {
+            let (_, death, a) = fares(
+                &g,
+                Around::air(celsius(t), humidity),
+                5.0,
+                Some(JUICE),
+                Some(0.0),
+            );
+            (death, a.temperature - 273.15)
+        };
+        // Dry air at 45 °C is bearable with water to drink.
+        let (death, body) = at(45.0, 0.1);
+        assert_eq!(death, None);
+        assert!(body < 38.0, "{body} °C");
+        // Air at 39 °C that is full of vapour is not: 35 °C is the limit that a
+        // resting person can bear for hours (Sherwood & Huber 2010).
+        assert_eq!(at(39.0, 1.0).0, Some(Death::Overheated));
+        // Bare, wet skin cools a cold body below the air, like a wet cloth.
+        let mut frog = AnimalGenome::grazer();
+        frog.parts.retain(|p| p.kind != PartKind::Armour);
+        let (_, _, a) = fares(&frog, Around::air(celsius(25.0), 0.5), 0.1, None, Some(0.0));
+        let cooled = celsius(25.0) - a.temperature;
+        assert!((2.0..8.0).contains(&cooled), "{cooled} K");
+    }
+
+    #[test]
+    fn every_body_needs_the_oxygen_that_its_organs_can_reach() {
+        let mild = Around::air(celsius(15.0), 0.7);
+        let dies = |g: &AnimalGenome, around: Around| {
+            let (days, death, _) = fares(g, around, 5.0, Some(JUICE), Some(0.0));
+            assert_eq!(death, Some(Death::Suffocated), "after {days} days");
+            days
+        };
+        // No oxygen in the air, gills in air, and lungs under the ice.
+        let early = Around {
+            air_oxygen: 1e-6,
+            ..mild
+        };
+        let deer = dies(&AnimalGenome::browser(), early);
+        // A cold body lasts longer on what it can ferment.
+        assert!(dies(&AnimalGenome::grazer(), early) > 2.0 * deer);
+        dies(&fish(0.0), mild);
+        let sea = Around::water(celsius(1.0), 35.0);
+        dies(&AnimalGenome::browser(), Around { iced: true, ..sea });
+    }
+
+    #[test]
+    fn a_fast_lineage_breeds_fast_at_a_higher_upkeep() {
+        // Days to maturity and between clutches at 20 °C, and W at rest.
+        let pace = |growth_rate: f32| {
+            let g = AnimalGenome {
+                growth_rate,
+                ..AnimalGenome::grazer()
+            };
+            let mut a = newborn(&g);
+            let damp = Around::air(celsius(20.0), 0.95);
+            let (mut mature, mut births) = (None, Vec::new());
+            for day in 0..1000 {
+                let f = keep(&mut a, &g, &damp, 1.0, 600.0, Some(JUICE), Some(0.0));
+                if mature.is_none() && a.lean >= g.maturity as f64 * g.adult_lean() {
+                    mature = Some(day);
+                }
+                if f.iter().any(|f| f.birth.is_some()) {
+                    births.push(day);
+                }
+                if births.len() == 3 {
+                    break;
+                }
+            }
+            check_ledger(&a);
+            let rest = Physiology::new(&g, a.lean, a.fat, Medium::Land, 1.0).resting;
+            (mature.unwrap(), births[2] - births[1], rest)
+        };
+        // Garden snails kept warm and damp mature in 2–4 months and lay every
+        // few weeks.
+        let (mature, clutch, rest) = pace(4.0);
+        assert!((50..130).contains(&mature), "{mature} days");
+        assert!((15..60).contains(&clutch), "{clutch} days");
+        let (slow, slow_clutch, slow_rest) = pace(1.0);
+        assert!(slow > 2 * mature && slow_clutch > 2 * clutch);
+        assert!(rest > 1.5 * slow_rest);
     }
 
     #[test]
