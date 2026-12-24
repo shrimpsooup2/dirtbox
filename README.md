@@ -11,9 +11,8 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full design and roadmap.
 ## Status
 
 Phases 0 (foundations), 1 (planet and climate), 2 (chemistry and the microbial era), 3
-(multicellularity and producers), 4 (motile bodies and metabolism) and G (geology and
-plate tectonics) are done. Phase W (water) is under way: water in the landscape (W1), its
-chemistry (W2) and how plants (W3) and animals (W4) live with it work.
+(multicellularity and producers), 4 (motile bodies and metabolism), G (geology and plate
+tectonics) and W (water, from the landscape to the bodies of animals) are done.
 
 | Crate | What it does |
 |---|---|
@@ -112,7 +111,12 @@ unless they can pump salt, and nothing mammal-like survives heat in air that is 
 vapour. Lungs, gills and skin set how much power oxygen allows, so animals suffocate on
 worlds without it.
 
-Next: rivers and lakes on the surface animals walk on (W5, design §4.10), with Phase 5 (brains).
+The surface they walk on has hollows with lakes and marshes in them, shores, and rivers as
+wide, deep and fast as the real ones. An otter swims across at two metres a second while the
+current carries it off, a snail stays on its bank, and ice is a bridge for whatever it bears.
+Warm bodies shiver and cool down slowly in cold water.
+
+Next: brains (Phase 5, design §8).
 
 ## Build and run
 

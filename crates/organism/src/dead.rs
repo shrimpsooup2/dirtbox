@@ -91,25 +91,32 @@ impl Dead {
         self.litter_n += nitrogen * (1.0 - self.marsh);
     }
 
-    /// Takes up to `amount` of the litter's carbon, wet and dry alike, with
-    /// its nitrogen. Returns what was taken.
-    pub fn take(&mut self, amount: f64) -> (f64, f64) {
-        let have = self.litter + self.bog;
-        if have <= 0.0 || amount <= 0.0 {
+    /// Carbon in the litter of one place, mol per m² of cell.
+    pub fn lies_in(&self, place: Place) -> f64 {
+        match place {
+            Place::Ground | Place::Shore => self.litter,
+            Place::Marsh => self.bog,
+            Place::Shallows => self.drowned,
+        }
+    }
+
+    /// Takes up to `amount` of the carbon in one place's litter, with its
+    /// nitrogen. Returns what was taken.
+    pub fn take(&mut self, place: Place, amount: f64) -> (f64, f64) {
+        let (c, n) = match place {
+            Place::Ground | Place::Shore => (&mut self.litter, &mut self.litter_n),
+            Place::Marsh => (&mut self.bog, &mut self.bog_n),
+            Place::Shallows => (&mut self.drowned, &mut self.drowned_n),
+        };
+        if *c <= 0.0 || amount <= 0.0 {
             return (0.0, 0.0);
         }
         // Guard: never more than is there.
-        let share = (amount / have).min(1.0);
-        let nitrogen = (self.litter_n + self.bog_n) * share;
-        for store in [
-            &mut self.litter,
-            &mut self.litter_n,
-            &mut self.bog,
-            &mut self.bog_n,
-        ] {
-            *store -= *store * share;
-        }
-        (have * share, nitrogen)
+        let share = (amount / *c).min(1.0);
+        let taken = (*c * share, *n * share);
+        *c -= taken.0;
+        *n -= taken.1;
+        taken
     }
 
     /// The bogs' borders shift: `marsh` is their share of the cell now. Litter

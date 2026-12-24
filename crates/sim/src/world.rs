@@ -199,6 +199,8 @@ impl WorldState {
                 &self.climate.lakes.top,
                 &self.climate.lakes.deep,
                 &self.climate.lakes.surface,
+                &self.climate.lakes.river,
+                &self.climate.lakes.river_ice,
             ] {
                 h.write_f64(store[i]);
             }

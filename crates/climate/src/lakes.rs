@@ -19,6 +19,9 @@
 //! - **Ice** forms once the surface has cooled to freezing, thickens and melts
 //!   by Stefan's law, and shuts the wind out.
 //!
+//! Rivers warm, cool and freeze by the same rules, but their current keeps them
+//! stirred.
+//!
 //! The heat of lakes is only followed, not fed back to the climate, whose
 //! cells already count their surface layer.
 
@@ -93,6 +96,21 @@ pub struct Lakes {
     pub mixing: Vec<f64>,
     /// Temperature of the surface layer, K.
     pub surface: Vec<f64>,
+    /// Temperature of the river that leaves each cell, K (0 without one), and
+    /// the ice on it, m.
+    pub river: Vec<f64>,
+    pub river_ice: Vec<f64>,
+}
+
+/// Ice of `ice` m after `dt` seconds in air `below` K colder than freezing
+/// (Stefan's law).
+fn thickens(ice: f64, below: f64, dt: f64) -> f64 {
+    let frost = ICE_DENSITY * LATENT_FUSION;
+    if below > 0.0 {
+        (ice * ice + 2.0 * ICE_CONDUCTS * below * dt / frost).sqrt()
+    } else {
+        (ice + MELTING * below * dt / frost).max(0.0)
+    }
 }
 
 impl Lakes {
@@ -103,6 +121,8 @@ impl Lakes {
             deep: vec![0.0; cells],
             mixing: vec![0.0; cells],
             surface: vec![0.0; cells],
+            river: vec![0.0; cells],
+            river_ice: vec![0.0; cells],
         }
     }
 
@@ -123,6 +143,32 @@ impl Lakes {
         self.deep[i] = 0.0;
         self.mixing[i] = 0.0;
         self.surface[i] = 0.0;
+    }
+
+    /// Warms, cools and freezes the river that leaves cell `i`, `depth` m deep,
+    /// for `dt` seconds in air of `air` K.
+    pub fn flow(&mut self, i: usize, depth: f64, air: f64, freezing: f64, dt: f64) {
+        if depth <= 0.0 {
+            (self.river[i], self.river_ice[i]) = (0.0, 0.0);
+            return;
+        }
+        let iced = self.river_ice[i] > COVERS;
+        if self.river_ice[i] > 0.0 {
+            self.river_ice[i] = thickens(self.river_ice[i], freezing - air, dt).min(depth);
+        }
+        let old = if self.river[i] > 0.0 {
+            self.river[i]
+        } else {
+            air.max(freezing)
+        };
+        let to = if iced { freezing } else { air };
+        let holds = HEAT_CAPACITY * depth;
+        let mut now = old + (to - old) * (1.0 - (-HEAT_TRADE * dt / holds).exp());
+        if now < freezing {
+            self.river_ice[i] += holds * (freezing - now) / (ICE_DENSITY * LATENT_FUSION);
+            now = freezing;
+        }
+        self.river[i] = now;
     }
 
     /// Advances the lakes of cell `i` by `dt` seconds.
@@ -159,13 +205,7 @@ impl Lakes {
         let frost = ICE_DENSITY * LATENT_FUSION;
         let iced = self.ice[i] > COVERS;
         if self.ice[i] > 0.0 {
-            let below = w.freezing - w.temperature;
-            self.ice[i] = if below > 0.0 {
-                let grown = 2.0 * ICE_CONDUCTS * below * dt / frost;
-                (self.ice[i].powi(2) + grown).sqrt().min(depth)
-            } else {
-                (self.ice[i] + MELTING * below * dt / frost).max(0.0)
-            };
+            self.ice[i] = thickens(self.ice[i], w.freezing - w.temperature, dt).min(depth);
         }
         // Temperature of a surface layer `deep` m thick after this step.
         let warmed = |deep: f64| {
@@ -308,6 +348,26 @@ mod tests {
             }
         }
         year
+    }
+
+    #[test]
+    fn big_rivers_freeze_after_weeks_of_frost() {
+        let mut lakes = Lakes::new(1);
+        let mut days = |air: f64, n: usize, depth: f64| {
+            for _ in 0..n {
+                lakes.flow(0, depth, FREEZING_FRESH + air, FREEZING_FRESH, DAY);
+            }
+            (lakes.river[0] - FREEZING_FRESH, lakes.river_ice[0])
+        };
+        // A cold night does nothing to a river 5 m deep that is still warm.
+        assert_eq!(days(15.0, 60, 5.0).1, 0.0);
+        let (t, ice) = days(-5.0, 1, 5.0);
+        assert!(ice == 0.0 && (10.0..15.0).contains(&t), "{t} °C, {ice} m");
+        // A Siberian winter covers it with up to two metres of ice (the Lena's
+        // bears lorries), which is gone by June.
+        let (t, ice) = days(-25.0, 150, 5.0);
+        assert!(t == 0.0 && (1.0..2.2).contains(&ice), "{ice} m");
+        assert_eq!(days(10.0, 60, 5.0).1, 0.0);
     }
 
     #[test]

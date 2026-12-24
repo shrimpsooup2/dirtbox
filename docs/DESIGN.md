@@ -5,12 +5,13 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.12**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.13**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
-> (multicellularity and producers), 4 (motile bodies and metabolism) and G
-> (geology and plate tectonics) are done. Phase W (water) is under way: stages
+> (multicellularity and producers), 4 (motile bodies and metabolism), G
+> (geology and plate tectonics) and W (water) are done. W was built in stages:
 > W1, water in the landscape (§4.10.1), W2, water chemistry (§4.10.2), W3,
-> plants and water (§4.10.3), and W4, animals and water (§4.10.4), are done.
+> plants and water (§4.10.3), W4, animals and water (§4.10.4), and W5, water on
+> the living surface (§4.10.5).
 
 ---
 
@@ -413,7 +414,7 @@ replay exactly.
   drifts. At real speeds that takes a very long time to matter; Phase 6 needs
   life to ride along.
 
-### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 to W3 built)
+### 4.10 Water: where it is, what shapes it, how life lives with it (plan; W1 to W5 built)
 
 Water decides where life can be more often than anything else. The aim:
 - every store of water is real and conserved;
@@ -721,7 +722,7 @@ Order:
 | **W2 Water chemistry** ✓ (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
 | **W3 Plants and water** ✓ (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
 | **W4 Animals and water** ✓ (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
-| **W5 Water on the living surface** (with Z and Phase 5) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
+| **W5 Water on the living surface** ✓ (organism) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
 
 ### 4.10.1 As built in stage W1
 
@@ -1079,9 +1080,8 @@ water, salt and oxygen) and `individual.rs` (what happens to it step by step).
 
 **Finding water**
 - In the sea it drinks where it swims. On land, drops lie on everything on days of
-  rain and after damp nights, and an animal comes upon streams, marshes and lakes
-  as often as its wandering leads to them. In frost, warm bodies eat snow and pay
-  the heat that melts it.
+  rain and after damp nights. In frost, warm bodies eat snow and pay the heat that
+  melts it. Streams, marshes and lakes have had their own places since W5.
 
 *Measured on single bodies in a chamber, on green leaves:*
 
@@ -1122,17 +1122,66 @@ beside the code):
 - Runs replay bit for bit.
 
 **Known limits**
-- **Water is found by chance.** Thirst doesn't steer until brains arrive (Phase 5),
-  and rivers and lakes have no place on the living surface until W5.
 - What animals drink isn't taken from the climate's water, and what they lose isn't
   given back. It is under a ten-thousandth of the rain.
 - **Bodies don't freeze**, and cold bodies have no lethal heat. Both need shelter
   to flee to: burrows, shade and litter (Phase 7).
-- Fermentation lets a deer last two hours without oxygen and a fish a day. For most
-  real ones it is minutes and hours, as acid stops them before the sugar is gone.
 - Too much salt kills only by the water it costs.
 - Air has as much oxygen on mountains as at the sea.
 - Animals see each day's mean temperature, so they miss the heat of noon.
+
+### 4.10.5 As built in stage W5
+
+Where an animal stands now decides whether it walks or swims, what there is to eat,
+and whether it can drink (`crates/organism/src/animal/surface.rs`, `step.rs`).
+
+**The lie of the land**
+- Every spot of the living surface has a *rank*: the share of its cell that lies
+  lower. Hills and hollows come from fixed noise, about half a cell radius wide.
+- Water fills a cell from the bottom: lakes, then marshes, then shores, then dry
+  ground, with glaciers on top. The shares are exactly those of the climate, so a
+  lake that rises spreads uphill and one that dries up shrinks to its deepest spot.
+- An animal eats the plants, litter and microbes of the place where it stands, and
+  its dung and body fall there.
+
+**Rivers**
+- A river is a line on the map, from the middle of its cell over the edge to the
+  next. It keeps its real width, depth and current: whoever crosses a river of
+  700 m swims 700 m, even in a living cell that is no wider.
+- Short legs or deep water make an animal swim; long legs in shallow water wade. The
+  current carries it down the river's course meanwhile, and a lake or the sea ends
+  the trip. An animal that swims too badly stays on its bank. It can jump what is
+  narrower than four times its reach.
+- River water has a temperature of its own and freezes by Stefan's law, as lakes
+  do. A river 5 m deep takes weeks to freeze and is a bridge until spring.
+
+**Ice** bears what is light enough (5 cm for a person). Animals that breathe air walk
+on it, over lakes and the sea; those with gills stay below.
+
+**Four flaws came to light** when otters crossed the first rivers:
+- *Swimming had no drag*, so an otter swam at 20 m/s. Water now pulls at the skin
+  with the square of the speed: an otter reaches about 2 m/s and a deer 1.5.
+- *Warm bodies never cooled.* They burned all their sugar to stay at 37 °C. Now
+  shivering makes up to five times the heat of rest (Eyolfson et al. 2001), and what
+  it can't make up for cools the body, slowly for big ones. The heart stops at 25 °C,
+  or colder in lineages that can shut down. A naked body of 60 kg lasts one to three
+  hours in water at 5 °C.
+- *Drowning took hours.* Blood and muscle hold oxygen for a few minutes. After that a
+  body ferments, which is enough for a snail (10 hours) but not for a deer (5
+  minutes).
+- *Fat lay nine times too deep*: 5 kg of it does not wrap a deer in 3 cm.
+
+**Exit checks** (`crates/sim/tests/phase_w5_exit.rs`), with every step of every
+animal checked against the map:
+- Snails by the five widest rivers of a world come to the bank and never get across,
+  in 240,000 steps.
+- Otters cross 69 times, and never without swimming.
+- That thirst leads animals to water is checked with brains (§8).
+
+**Known limits**
+- Rivers don't fork or meander within a cell, and floods don't leave their beds.
+- Animals don't swim against a current or drift in lakes and the sea.
+- Brooks too small for the map are still met by chance.
 
 ---
 
@@ -1944,7 +1993,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **3. Multicellularity & producers** ✓ | Graduation from strains, producer cohorts, canopy light, seeds | Vegetation follows climate; taller producers evolve under shading (both tested, plus graduation, UV before ozone, carbon conservation and replay) |
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
-| **W. Water** (after G, before 5; W1 to W4 ✓) | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
+| **W. Water** (after G, before 5) ✓ | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
 | **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
@@ -2021,3 +2070,4 @@ negative pools), headless scenario tests, and benchmarks.
 | 35 | Lack of oxygen is paid in sugar | A body short of oxygen ferments and dies when its sugar runs out. That needs no timer, and small, cold bodies last longer, as they do in nature |
 | 36 | Fast growth costs upkeep | The gene for growth was free, so evolution would have driven it to its bound. Measurements on fast-growing salmon set the price |
 | 37 | Mud is a habitat of its own | Methane faded because marsh water and mud were one layer, and a rule that kept hunters from their prey there hid only part of it. The mud is now a dark layer under airy water with real diffusion between them, and that rule is gone. Dormancy now slows a strain's whole pace of life, so spores neither grow nor die to speak of; before, it only softened some deaths |
+| 38 | Rivers are lines with a real width | Shrunk with the rest of the living surface, a river 100 m wide would be a puddle and stop dividing species. An animal that enters one leaves the map until it has swum the real distance, at the real cost and risk |

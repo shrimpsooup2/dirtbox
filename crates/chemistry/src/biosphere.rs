@@ -881,11 +881,27 @@ impl Biosphere {
         &self.light
     }
 
-    /// Removes up to `amount` mol C m⁻² of strain `id` from a cell's sea or soil (with the
-    /// nutrients it holds) and returns how much was taken. For colonies that
-    /// leave the strain field to become multicellular organisms.
-    pub fn take_biomass(&mut self, cell: CellId, id: StrainId, amount: f64) -> f64 {
-        let spot = self.layers[0].spot(cell as usize);
+    /// The pools of one habitat of a cell, mol per m² of cell. Where the cell
+    /// has no such habitat (any more), those of its soil or sea.
+    pub fn pools_at(&mut self, cell: CellId, habitat: Habitat) -> &mut [f64; POOLS] {
+        let c = cell as usize;
+        let there = self.shapes[c].share(habitat) > 0.0;
+        let h = if there { habitat.index() } else { 0 };
+        &mut self.layers[h].pools[c]
+    }
+
+    /// Removes up to `amount` mol C per m² of cell of strain `id` from one of its
+    /// habitats (with the nutrients it holds) and returns how much was taken.
+    /// For what animals eat, and for colonies that leave the strain field to
+    /// become multicellular organisms.
+    pub fn take_biomass(
+        &mut self,
+        cell: CellId,
+        habitat: Habitat,
+        id: StrainId,
+        amount: f64,
+    ) -> f64 {
+        let spot = self.layers[habitat.index()].spot(cell as usize);
         let Some(k) = spot.ids.iter().position(|&x| x == id) else {
             return 0.0;
         };

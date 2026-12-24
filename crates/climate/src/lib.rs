@@ -935,10 +935,17 @@ impl Climate {
         report
     }
 
-    /// Freezes, stirs and layers the lakes for `dt` seconds.
+    /// Freezes, stirs and layers the lakes, and warms the rivers, for `dt` seconds.
     fn stir_lakes(&mut self, planet: &PlanetParams, terrain: &Terrain, dt: f64) {
         let pressure = planet.atmosphere.pressure();
         for i in 0..self.temperature.len() {
+            let river = if terrain.ocean_mask()[i] {
+                0.0
+            } else {
+                self.land.river(i).depth
+            };
+            let freezes = salt::freezing(self.salt.river[i]);
+            self.lakes.flow(i, river, self.temperature[i], freezes, dt);
             let share = self.land.lake_share[i];
             if terrain.ocean_mask()[i] || share <= 0.0 {
                 self.lakes.clear(i);

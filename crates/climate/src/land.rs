@@ -111,6 +111,16 @@ const LEAST_SLOPE: f64 = 1.0e-5;
 const BROOKS: f64 = 0.005;
 const BROOKS_RUN: f64 = 300.0 / 3.156e7;
 
+/// A river as someone on its bank sees it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct River {
+    /// Width and mean depth, m.
+    pub width: f64,
+    pub depth: f64,
+    /// Speed of its current, m s⁻¹.
+    pub speed: f64,
+}
+
 /// Marks a cell outside every hollow.
 const NONE: u32 = u32::MAX;
 
@@ -606,6 +616,33 @@ impl LandWater {
     /// Mean discharge of a cell's river over about the last year, m³ s⁻¹.
     pub fn annual_discharge(&self, i: usize) -> f64 {
         self.mean_discharge[i]
+    }
+
+    /// The river that leaves a cell, as it flows now.
+    pub fn river(&self, i: usize) -> River {
+        let flow = self.discharge[i].max(0.0);
+        if flow <= 0.0 {
+            return River::default();
+        }
+        let width = RIVER_WIDTH * flow.sqrt();
+        let section = self.form.river_shape[i] * flow.powf(0.8);
+        River {
+            width,
+            depth: section / width,
+            speed: flow / section,
+        }
+    }
+
+    /// Share of a cell that brooks too small for the map cover now. They run
+    /// low when the river does.
+    pub fn brooks(&self, i: usize) -> f64 {
+        let usual = self.mean_discharge[i];
+        let runs = if usual > 0.0 {
+            (self.discharge[i] / usual).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        runs * BROOKS * (self.annual_runoff(i) / BROOKS_RUN).clamp(0.0, 1.0)
     }
 
     /// Share of a cell that rivers and brooks cover.
@@ -1404,5 +1441,12 @@ mod tests {
         let time = held / (2_000.0 * WATER);
         let speed = b.water.form.river_length[i] / time;
         assert!((0.3..3.0).contains(&speed), "{speed} m/s");
+        // It looks the same from its bank.
+        let mut b = b;
+        b.water.discharge[i] = 2_000.0;
+        let river = b.water.river(i);
+        assert!((river.speed / speed - 1.0).abs() < 0.05, "{river:?}");
+        assert!((200.0..500.0).contains(&river.width), "{river:?}");
+        assert!((1.0..15.0).contains(&river.depth), "{river:?}");
     }
 }

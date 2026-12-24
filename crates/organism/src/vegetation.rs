@@ -20,7 +20,8 @@ use rayon::prelude::*;
 
 use dirtbox_chemistry::metabolism::{NIT, PHOS};
 use dirtbox_chemistry::{
-    AtmosphereChange, Biosphere, Environment, Milestone, Module, moles_per_bar, uv_exposure,
+    AtmosphereChange, Biosphere, Environment, Habitat, Milestone, Module, moles_per_bar,
+    uv_exposure,
 };
 use dirtbox_climate::physics::saturated_column_water;
 use dirtbox_climate::transport::Geometry;
@@ -370,26 +371,42 @@ impl Vegetation {
     /// a cell, mol C m⁻². Leaves are spread over a plant's height, so a short
     /// eater reaches all of a herb but only the lowest part of a tree.
     pub fn reachable_leaves(&self, cell: CellId, reach: f64) -> f64 {
-        self.cells[cell as usize]
+        Place::ALL
             .iter()
-            .map(|c| c.leaf * (reach / c.height.max(1e-6)).min(1.0))
+            .map(|&place| self.leaves_at(cell, place, reach))
             .sum()
     }
 
-    /// Eats up to `amount` mol C m⁻² of the leaves within `reach` in a cell,
-    /// from each cohort in proportion to what it offers. Returns what was
-    /// taken: (mol C m⁻², mol N m⁻², kg of water m⁻²). The plants keep their
-    /// stems and roots and regrow leaves from their stores.
-    pub fn graze(&mut self, cell: CellId, reach: f64, amount: f64) -> (f64, f64, f64) {
-        let offered = self.reachable_leaves(cell, reach);
+    /// The same of the plants in one place of the cell only.
+    pub fn leaves_at(&self, cell: CellId, place: Place, reach: f64) -> f64 {
+        self.cells[cell as usize]
+            .iter()
+            .filter(|c| c.place == place)
+            .map(|c| within(c, reach))
+            .sum()
+    }
+
+    /// Eats up to `amount` mol C per m² of cell of the leaves within `reach` in
+    /// one place of it, from each cohort in proportion to what it offers.
+    /// Returns what was taken: (mol C m⁻², mol N m⁻², kg of water m⁻²). The
+    /// plants keep their stems and roots and regrow leaves from their stores.
+    pub fn graze(
+        &mut self,
+        cell: CellId,
+        place: Place,
+        reach: f64,
+        amount: f64,
+    ) -> (f64, f64, f64) {
+        let offered = self.leaves_at(cell, place, reach);
         if offered <= 0.0 || amount <= 0.0 {
             return (0.0, 0.0, 0.0);
         }
         // Guard: never more than is there.
         let share = (amount / offered).min(1.0);
         let (mut taken, mut juice) = (0.0, 0.0);
-        for c in &mut self.cells[cell as usize] {
-            let bite = c.leaf * (reach / c.height.max(1e-6)).min(1.0) * share;
+        let here = self.cells[cell as usize].iter_mut();
+        for c in here.filter(|c| c.place == place) {
+            let bite = within(c, reach) * share;
             c.leaf -= bite;
             taken += bite;
             juice += bite * SLA * water::held(self.registry.genome(c.lineage));
@@ -397,15 +414,17 @@ impl Vegetation {
         (taken, taken / LEAF_CN, juice)
     }
 
-    /// Takes up to `amount` mol C m⁻² of litter from a cell with its share of
-    /// the litter's nitrogen. Returns (mol C m⁻², mol N m⁻²).
-    pub fn take_litter(&mut self, cell: CellId, amount: f64) -> (f64, f64) {
-        self.dead[cell as usize].take(amount)
+    /// Takes up to `amount` mol C per m² of cell of the litter in one place of
+    /// it, with its share of the litter's nitrogen. Returns (mol C m⁻², mol N
+    /// m⁻²).
+    pub fn take_litter(&mut self, cell: CellId, place: Place, amount: f64) -> (f64, f64) {
+        self.dead[cell as usize].take(place, amount)
     }
 
-    /// Adds dead matter (dung, carcasses) to a cell's litter, mol m⁻².
-    pub fn add_litter(&mut self, cell: CellId, carbon: f64, nitrogen: f64) {
-        self.dead[cell as usize].fall(carbon, nitrogen);
+    /// Adds dead matter (dung, carcasses) to the litter in one place of a cell,
+    /// mol per m² of cell.
+    pub fn add_litter(&mut self, cell: CellId, place: Place, carbon: f64, nitrogen: f64) {
+        self.dead[cell as usize].fall_in(place, carbon, nitrogen);
     }
 
     /// Carbon in plants, litter and peat, mol C (conserved with the air's CO₂).
@@ -652,7 +671,7 @@ impl Vegetation {
                 }
                 let ocean = env.terrain.is_ocean(cell);
                 let genome = PlantGenome::from_strain(&life.strain(id).unwrap().genome, !ocean);
-                let taken = life.take_biomass(cell, id, 0.5 * b);
+                let taken = life.take_biomass(cell, Habitat::Ground, id, 0.5 * b);
                 let lineage = self.registry.insert(genome, None, now);
                 let g = self.registry.genome(lineage);
                 let cohort = Cohort::seedlings(lineage, g, Place::Ground, taken);
@@ -1055,4 +1074,10 @@ pub(crate) fn absorb(a: &mut Cohort, b: Cohort) {
     a.root += b.root;
     a.store += b.store;
     a.age = a.age.max(b.age);
+}
+
+/// Leaves of a cohort that a mouth within `reach` m of the ground can get at,
+/// mol C m⁻².
+fn within(c: &Cohort, reach: f64) -> f64 {
+    c.leaf * (reach / c.height.max(1e-6)).min(1.0)
 }

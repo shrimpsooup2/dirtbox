@@ -55,6 +55,19 @@ const DORMANT: f64 = 0.15;
 const OPENS_UP: f64 = 4.0;
 /// Body temperature above its own at which a warm-blooded animal dies, K.
 const HEAT_STROKE: f64 = 6.0;
+/// Most heat that shivering makes, relative to rest, when muscle is all of the
+/// body (people reach five times their resting power, Eyolfson et al. 2001).
+const SHIVERS: f64 = 10.0;
+/// Power that a body can live on by fermenting alone, W per kg^¾: enough for a
+/// snail or a resting frog, but not for the brain of a warm body.
+const MAKES_DO: f64 = 0.5;
+/// Oxygen that blood and muscle hold in store, as the energy it sets free, J
+/// per kg of body (20 mL per kg).
+const HELD_BREATH: f64 = 400.0;
+/// How far a warm-blooded body can cool before its heart stops, K. The hearts
+/// of those that shut down in hard times beat on at up to so many K less.
+const HEART_STOPS: f64 = 12.0;
+const HEART_LEARNS: f64 = 25.0;
 /// Share of the energy in sugar that fermenting it sets free without oxygen.
 const FERMENTS: f64 = 1.0 / 15.0;
 /// Dry matter that holds a mol of carbon, kg.
@@ -190,7 +203,9 @@ pub enum Death {
     Dried,
     /// Could not shed its heat.
     Overheated,
-    /// Ran out of sugar to ferment without oxygen.
+    /// Could not keep warm.
+    Chilled,
+    /// Ran out of oxygen, or of the sugar to do without it.
     Suffocated,
 }
 
@@ -202,6 +217,7 @@ impl Death {
             Death::Aged => "of age",
             Death::Dried => "dried out",
             Death::Overheated => "of heat",
+            Death::Chilled => "of cold",
             Death::Suffocated => "suffocated",
         }
     }
@@ -236,6 +252,26 @@ pub struct Conditions {
     pub snow_melted: f64,
 }
 
+/// A river that an animal is crossing. While it does, its position is the place
+/// where it went in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ford {
+    /// Water still ahead of it, m.
+    pub left: f64,
+    /// Speed of the current, m s⁻¹, and how far it has carried the animal, m.
+    pub current: f64,
+    pub swept: f64,
+    /// Whether its feet reach the bed.
+    pub wades: bool,
+    /// The cell that the river comes from, and whether the animal went in there
+    /// or in the next cell down.
+    pub source: CellId,
+    pub above: bool,
+    /// Whether it heads for the bank on the left of someone who looks
+    /// downstream.
+    pub leftward: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animal {
     /// Unique, never reused.
@@ -247,6 +283,14 @@ pub struct Animal {
     pub position: Vec3,
     pub heading: Vec3,
     pub cell: CellId,
+    /// Share of the cell that lies lower than where it is, 0–1 (see
+    /// [`super::surface`]).
+    pub rank: f64,
+    /// The river it is crossing, if any.
+    pub ford: Option<Ford>,
+    /// Share of the food within its reach that it has eaten since it came to
+    /// where it stands.
+    pub bared: f64,
     /// Step level (`StepLevel`), and the sim times (quanta) of its last and
     /// next steps.
     pub level: u8,
@@ -267,6 +311,9 @@ pub struct Animal {
     pub salt: f64,
     /// Whether it has shut down to wait for water.
     pub dormant: bool,
+    /// Energy that it has drawn from the oxygen in its blood and muscle and not
+    /// breathed back in yet, J.
+    pub breathless: f64,
     /// Age, s.
     pub age: f64,
     /// Ageing damage (1 ≈ a typical life's worth), the hazard built up from
@@ -324,6 +371,7 @@ impl Animal {
         position: Vec3,
         heading: Vec3,
         cell: CellId,
+        rank: f64,
         brood: Brood,
         fluids: f64,
         fate: f64,
@@ -337,6 +385,9 @@ impl Animal {
             position,
             heading,
             cell,
+            rank,
+            ford: None,
+            bared: 0.0,
             level: 0,
             last: now,
             next: now,
@@ -350,6 +401,7 @@ impl Animal {
             water: brood.water(),
             salt: brood.water() * fluids,
             dormant: false,
+            breathless: 0.0,
             age: 0.0,
             damage: 0.0,
             hazard: 0.0,
@@ -545,25 +597,41 @@ impl Animal {
         }
 
         // Upkeep. Warm-blooded bodies hold 37 °C: they burn extra heat when
-        // their own leaks away faster than they make it, and evaporate water
-        // when it doesn't leak fast enough. Cold-blooded ones, and all that
+        // their own leaks away faster than they make it, as fast as their
+        // breath allows, and evaporate water when it doesn't leak fast enough.
+        // What they can't make up for cools or warms them. Cold-blooded ones, and all that
         // have shut down, take the temperature of their surroundings, less what
         // their wet skin cools them, and run at whatever pace that allows.
-        let moving = phys.transport_cost * phys.mass * c.moved;
+        let moving = phys.moving_at(c.moved / dt) * dt;
         let moving_power = moving / dt;
         let warm = g.endothermy >= 0.5 && !self.dormant;
         let (resting, heating, mut sweat) = if warm {
-            let made = phys.resting + moving_power;
-            let body = self.temperature.max(BODY_TEMPERATURE);
+            let body = self.temperature;
+            // A cold body runs slowly, and so makes less heat.
+            let slows = Physiology::thermal_factor(g, body.min(BODY_TEMPERATURE));
+            let resting = phys.resting * slows;
+            let made = resting + moving_power;
             let wet = (works.through_skin(body, around, posture)
                 + works.in_breath(made, body, around, posture))
                 * LATENT_HEAT
                 + c.snow_melted / dt;
             let cooler = BODY_TEMPERATURE - around.temperature;
-            let heating = (phys.conductance * cooler + wet - made).max(0.0);
+            // Heat that keeps it at 37 °C, or brings it back there by the end of
+            // the step, and what shivering makes on its spare breath.
+            let leaks = phys.conductance.max(1e-12);
+            let holds = BODY_HEAT * phys.mass;
+            let fades = (-leaks * dt / holds).exp();
+            let lacks = (BODY_TEMPERATURE - body).max(0.0) * fades / (1.0 - fades).max(1e-12);
+            let asks = (leaks * (cooler + lacks) + wet - made).max(0.0);
+            let spare = works.breathes(around, posture) * slows - made;
+            let shivers = SHIVERS * phys.lean_shares[PartKind::Muscle.index()] * resting;
+            let heating = asks.min(spare.max(0.0)).min(shivers);
             let mut sweat = 0.0;
             self.temperature = BODY_TEMPERATURE;
-            if heating <= 0.0 {
+            if heating < asks {
+                let rest = around.temperature + (made + heating - wet) / leaks;
+                self.temperature = (rest + (body - rest) * fades).min(BODY_TEMPERATURE);
+            } else if heating <= 0.0 {
                 let opened = phys.conductance
                     * match around.medium {
                         Medium::Land => OPENS_UP,
@@ -583,7 +651,7 @@ impl Animal {
                     sweat = excess / LATENT_HEAT;
                 }
             }
-            (phys.resting, heating, sweat)
+            (resting, heating, sweat)
         } else {
             let rest = phys.resting * pace;
             let guess = rest * Physiology::thermal_factor(g, around.temperature);
@@ -600,7 +668,15 @@ impl Animal {
         self.ledger.moving += moving;
         let need = (resting + heating) * dt + moving;
         let breathed = works.breathes(around, posture) * dt;
-        let gasping = self.ferment((need - breathed).max(0.0), &mut f);
+        let lacks = (need - breathed).max(0.0);
+        // It holds its breath as long as it can, and ferments after that. Spare
+        // breath fills its stores again.
+        let held = lacks.min((HELD_BREATH * phys.mass - self.breathless).max(0.0));
+        let refill = (breathed - need).max(0.0);
+        self.breathless = (self.breathless + held - refill).max(0.0);
+        let lacks = lacks - held;
+        let gasping = self.ferment(lacks, &mut f);
+        let suffocated = gasping.1 || lacks > MAKES_DO * phys.mass.powf(0.75) * dt;
         // Fat that finds no room in its stores is the first to burn.
         let spare_fat = (self.fat - phys.fat_capacity).max(0.0);
         let fat = spare_fat.min((need - gasping.0) / FAT_J_PER_C);
@@ -707,10 +783,14 @@ impl Animal {
             f.death = Some(Death::Starved);
         } else if left <= 0.0 {
             f.death = Some(Death::Dried);
-        } else if gasping.1 {
+        } else if suffocated {
             f.death = Some(Death::Suffocated);
         } else if warm && self.temperature > BODY_TEMPERATURE + HEAT_STROKE {
             f.death = Some(Death::Overheated);
+        } else if warm
+            && self.temperature < BODY_TEMPERATURE - HEART_STOPS - HEART_LEARNS * g.dormancy as f64
+        {
+            f.death = Some(Death::Chilled);
         } else if self.hazard >= self.fate {
             f.death = Some(Death::Aged);
         }
@@ -970,10 +1050,11 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 1.0, 0.0),
             0,
+            0.5,
             g.offspring_needs(),
             g.fluids as f64,
             1e9,
-            300.0,
+            if g.endothermy >= 0.5 { 310.0 } else { 300.0 },
             0,
         )
     }
@@ -1128,6 +1209,39 @@ mod tests {
 
     fn celsius(t: f64) -> f64 {
         273.15 + t
+    }
+
+    #[test]
+    fn warm_bodies_cool_by_degrees_when_they_cannot_keep_up() {
+        let hours = |g: &AnimalGenome, around: Around| {
+            let (days, death, a) = fares(g, around, 2.0, Some(JUICE), Some(0.0));
+            (days * 24.0, death, a.temperature)
+        };
+        let deer = AnimalGenome::browser();
+        let mut naked = AnimalGenome::browser();
+        for p in &mut naked.parts {
+            if p.kind == PartKind::Integument {
+                p.a = 0.0;
+            }
+        }
+        // A deer stands a hard frost, but not a body of its size without fur.
+        let frost = Around::air(celsius(-25.0), 0.7);
+        let (_, death, warmth) = hours(&deer, frost);
+        assert_eq!((death, warmth), (None, BODY_TEMPERATURE));
+        let (lasts, death, _) = hours(&naked, Around::water(celsius(5.0), 0.0));
+        assert_eq!(death, Some(Death::Chilled));
+        // Naked people last one to three hours in water at 5 °C.
+        assert!((0.5..5.0).contains(&lasts), "{lasts} h");
+        let (longer, _, _) = hours(&naked, Around::water(celsius(20.0), 0.0));
+        assert!(
+            longer > 3.0 * lasts,
+            "{longer} h at 20 °C, {lasts} h at 5 °C"
+        );
+        // The small lose heat faster.
+        naked.adult_mass = 1.0;
+        naked.offspring_mass = 0.1;
+        let (small, _, _) = hours(&naked, Around::water(celsius(5.0), 0.0));
+        assert!(small < 0.5 * lasts, "{small} h against {lasts} h");
     }
 
     #[test]

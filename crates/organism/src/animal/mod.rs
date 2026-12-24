@@ -6,6 +6,8 @@ pub mod body;
 pub mod genome;
 pub mod individual;
 pub mod population;
+mod step;
+pub mod surface;
 pub mod water;
 
 pub use body::{FoodKind, Medium, Physiology};

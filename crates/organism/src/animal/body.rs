@@ -99,6 +99,11 @@ pub const LIPOGENESIS: f64 = 0.8;
 pub const GLYCOGEN_PER_KG: f64 = 0.5;
 /// Free amino acids a body holds per kg of lean tissue, mol C.
 pub const AMINO_PER_KG: f64 = 0.15;
+/// Density of fat, kg m⁻³.
+const FAT_DENSITY: f64 = 900.0;
+/// Depth of the flesh that a cold body lets cool, m for a body of 1 kg (2 cm in
+/// a person).
+const SHELL: f64 = 0.006;
 /// Warm-blooded body temperature, K.
 pub const BODY_TEMPERATURE: f64 = 310.0;
 /// Upkeep of a cold-blooded body at its best temperature, relative to a warm
@@ -106,6 +111,11 @@ pub const BODY_TEMPERATURE: f64 = 310.0;
 pub const ECTOTHERM_FACTOR: f64 = 0.12;
 /// Power muscle can deliver while working aerobically, W per kg of muscle.
 const MUSCLE_POWER: f64 = 40.0;
+/// Share of that which becomes work.
+const MUSCLE_YIELDS: f64 = 0.2;
+/// Density of water, kg m⁻³, and the drag coefficient of a body's skin in it.
+const WATER_DENSITY: f64 = 1000.0;
+const SKIN_DRAG: f64 = 0.01;
 /// Upkeep of a body of 1 kg, relative to that of its parts on their own: with
 /// it, a deer comes out on Kleiber's line, 3.4 W per kg^¾.
 const CELLS_BURN: f64 = 1.7;
@@ -134,6 +144,8 @@ pub struct Physiology {
     pub conductance: f64,
     /// Cost of transport in this medium, J per kg per m (0 if it can't move).
     pub transport_cost: f64,
+    /// Drag of the water, W at 1 m/s (it grows with the cube of the speed).
+    pub drag: f64,
     /// Fastest sustainable speed, m s⁻¹ (0 if it can't move in this medium).
     pub top_speed: f64,
     /// Most food carbon the gut holds, mol C.
@@ -185,18 +197,19 @@ impl Physiology {
             * (1.0 + SPARED_BY_DRYING * g.drying as f64);
 
         // Heat leaks through the skin (area ~0.1·M^2/3 m²) across a boundary
-        // layer, fur or feathers (still air in a pelt conducts ~0.04 W m⁻¹ K⁻¹)
-        // and fat. Wet fur hardly insulates, and water draws heat 25× faster.
+        // layer, fur or feathers (still air in a pelt conducts ~0.04 W m⁻¹ K⁻¹),
+        // fat (0.2), and the outer flesh (0.5), from which a cold body draws
+        // its blood. Wet fur hardly insulates, and water draws heat 25× faster.
         let area = 0.1 * mass.powf(2.0 / 3.0);
         let integument = share(PartKind::Integument);
         let pelt = 0.05
             * g.param(PartKind::Integument, |p| p.a)
             * (integument / 0.1).min(2.0)
             * mass.powf(1.0 / 6.0);
-        let blubber = fat_kg / mass * 0.1 * mass.powf(1.0 / 3.0);
+        let within = fat_kg / FAT_DENSITY / area / 0.2 + SHELL * mass.powf(1.0 / 3.0) / 0.5;
         let resistance = match medium {
-            Medium::Land => 0.1 + pelt / 0.04 + blubber / 0.2,
-            Medium::Water => 0.004 + 0.1 * pelt / 0.04 + blubber / 0.2,
+            Medium::Land => 0.1 + pelt / 0.04 + within,
+            Medium::Water => 0.004 + 0.1 * pelt / 0.04 + within,
         };
         let conductance = area / resistance;
 
@@ -226,12 +239,19 @@ impl Physiology {
             Medium::Water => 0.6 * mass.powf(-0.3),
             Medium::Land => 10.7 * mass.powf(-0.32) * gravity,
         };
-        let (transport_cost, top_speed) = if efficiency > 0.0 {
-            let cost = base_cost / efficiency;
-            let power = MUSCLE_POWER * muscle * lean * efficiency;
-            (cost, power / (cost * mass))
+        let transport_cost = if efficiency > 0.0 {
+            base_cost / efficiency
         } else {
-            (0.0, 0.0)
+            0.0
+        };
+        // Water drags at the skin with the square of the speed. What the limbs
+        // waste, they waste of the push against it as well.
+        let (drag, power) = match medium {
+            Medium::Water => (
+                0.5 * WATER_DENSITY * SKIN_DRAG * area / MUSCLE_YIELDS / efficiency.max(1e-9),
+                MUSCLE_POWER * muscle * lean,
+            ),
+            Medium::Land => (0.0, MUSCLE_POWER * muscle * lean * efficiency),
         };
 
         // Eating and digesting. Bigger guts hold more and keep food longer,
@@ -255,14 +275,15 @@ impl Physiology {
             0.0,
         ];
 
-        Physiology {
+        let mut body = Physiology {
             water: Waterworks::new(g, &lean_shares, mass, area, pelt),
             lean_shares,
             mass,
             resting,
             conductance,
             transport_cost,
-            top_speed,
+            drag,
+            top_speed: 0.0,
             gut_capacity,
             transit,
             bite_rate,
@@ -272,7 +293,32 @@ impl Physiology {
             glycogen_capacity: GLYCOGEN_PER_KG * lean,
             amino_capacity: AMINO_PER_KG * lean,
             fat_capacity: fat_gene / lean_total * lean / FAT_KG_PER_C,
+        };
+        body.top_speed = body.speed_on(power);
+        body
+    }
+
+    /// What it burns to move at `speed` m/s, W.
+    pub fn moving_at(&self, speed: f64) -> f64 {
+        speed * (self.transport_cost * self.mass + self.drag * speed * speed)
+    }
+
+    /// Speed that `power` W keeps it moving at, m s⁻¹ (0 if it can't move).
+    pub fn speed_on(&self, power: f64) -> f64 {
+        let cost = self.transport_cost * self.mass;
+        if cost <= 0.0 || power <= 0.0 {
+            return 0.0;
         }
+        // Newton from above on a convex function: it can't overshoot.
+        let mut v = power / cost;
+        if self.drag > 0.0 {
+            v = v.min((power / self.drag).cbrt());
+            for _ in 0..8 {
+                let excess = self.moving_at(v) - power;
+                v -= excess / (cost + 3.0 * self.drag * v * v);
+            }
+        }
+        v
     }
 
     /// How fast a body's chemistry runs at `temperature` (K), relative to its
@@ -294,6 +340,7 @@ impl Physiology {
 
 #[cfg(test)]
 mod tests {
+    use super::super::genome::PartGene;
     use super::*;
 
     #[test]
@@ -338,6 +385,19 @@ mod tests {
             "{}",
             snail.top_speed
         );
+        // It swims about as fast as a person runs out of breath swimming; an
+        // otter's webbed feet make it as fast at a tenth of the weight.
+        let swims = Physiology::new(&AnimalGenome::browser(), 55.0, 200.0, Medium::Water, 1.0);
+        assert!((1.0..2.0).contains(&swims.top_speed), "{}", swims.top_speed);
+        let mut otter = AnimalGenome::browser();
+        otter.parts.push(PartGene {
+            kind: PartKind::Fin,
+            weight: 0.04,
+            a: 0.0,
+            b: 0.0,
+        });
+        let otter = Physiology::new(&otter, 7.0, 25.0, Medium::Water, 1.0);
+        assert!((1.5..3.0).contains(&otter.top_speed), "{}", otter.top_speed);
         // Heavier worlds make walking dearer.
         let heavy = Physiology::new(&AnimalGenome::browser(), 55.0, 200.0, Medium::Land, 2.0);
         assert!((heavy.transport_cost / deer.transport_cost - 2.0).abs() < 1e-9);

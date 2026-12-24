@@ -2682,6 +2682,7 @@ fn died_label(why: Death) -> &'static str {
         Death::Starved => "of hunger",
         Death::Dried => "of thirst",
         Death::Overheated => "of heat",
+        Death::Chilled => "of cold",
         Death::Suffocated => "without oxygen",
         Death::Aged => "of age",
     }
