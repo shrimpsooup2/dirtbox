@@ -7,13 +7,14 @@ use dirtbox_climate::{ClimateZone, StepMode};
 use dirtbox_core::SimTime;
 use dirtbox_organism::PlantGenome;
 use dirtbox_planet::Preset;
-use dirtbox_sim::{EvolutionSettings, World, WorldConfig};
+use dirtbox_sim::{EvolutionSettings, Landscape, World, WorldConfig};
 
 fn world(preset: Preset, subdivision: u32, tweak: impl FnOnce(&mut WorldConfig)) -> World {
     let mut config = WorldConfig {
         seed: 5,
         grid_subdivision: subdivision,
         seed_life: false,
+        landscape: Landscape::Noise,
         ..WorldConfig::from_preset(preset)
     };
     tweak(&mut config);

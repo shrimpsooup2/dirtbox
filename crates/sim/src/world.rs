@@ -6,6 +6,7 @@ use dirtbox_chemistry::{Biosphere, Environment, LifeParams, Milestone, MutationR
 use dirtbox_climate::{Climate, ClimateParams, StepInputs, StepMode};
 use dirtbox_core::lineage::LineageId;
 use dirtbox_core::{Calendar, PlanetClock, Rng, SimTime, TimeModel};
+use dirtbox_geology::{GenerateOptions, Geology};
 use dirtbox_grid::CellId;
 use dirtbox_grid::GeodesicGrid;
 use dirtbox_organism::animal::{AnimalContext, AnimalGenome, AnimalParams, Animals};
@@ -15,6 +16,10 @@ use dirtbox_planet::{Brush, PlanetParams, Preset, Terrain};
 use crate::hash::StateHasher;
 use crate::schedule::{Cadence, Clock, Slot, StepContext, System};
 use crate::settings::{EvolutionSettings, MutationBoost};
+
+mod tectonics;
+
+pub use tectonics::{GeologySystem, Landscape};
 
 #[derive(Clone, Debug)]
 pub struct WorldConfig {
@@ -29,6 +34,8 @@ pub struct WorldConfig {
     pub run_climate: bool,
     /// Geodesic subdivision for environment fields (10n² + 2 cells).
     pub grid_subdivision: u32,
+    /// Where the landscape comes from.
+    pub landscape: Landscape,
     pub evolution: EvolutionSettings,
     /// Whether to register the life system (chemistry and microbes).
     pub run_life: bool,
@@ -57,6 +64,7 @@ impl WorldConfig {
             climate: ClimateParams::default(),
             run_climate: true,
             grid_subdivision: 32, // 10,242 cells, ~240 km apart on Earth
+            landscape: Landscape::default(),
             evolution: EvolutionSettings::default(),
             run_life: true,
             seed_life: true,
@@ -83,8 +91,12 @@ pub struct WorldState {
     /// (fast forward); life still steps daily.
     climate_stride: u32,
     mutation_rates: MutationRates,
+    /// How many times faster than the geologic clock the plates move.
+    tectonic_speed: f64,
     pub grid: GeodesicGrid,
     pub terrain: Terrain,
+    /// Plates, crust and mantle, unless the landscape is fixed.
+    pub geology: Option<Geology>,
     pub climate: Climate,
     pub life: Biosphere,
     pub vegetation: Vegetation,
@@ -168,6 +180,10 @@ impl WorldState {
         }
         h.write_f64(self.planet.atmosphere.o2);
         h.write_f64(self.planet.atmosphere.ch4);
+        if let Some(g) = &self.geology {
+            h.write_f64(self.tectonic_speed);
+            g.hash_words(&mut |w| h.write_u64(w));
+        }
         self.life.hash_words(&mut |w| h.write_u64(w));
         self.vegetation.hash_words(&mut |w| h.write_u64(w));
         self.animals.hash_words(&mut |w| h.write_u64(w));
@@ -186,6 +202,7 @@ impl WorldState {
             geologic_rate,
         });
         self.planet.atmosphere.co2 = (self.planet.atmosphere.co2 + report.co2_change).max(0.0);
+        self.book_rock_carbon(report.outgassed, report.weathered);
     }
 
     /// Advances chemistry and microbes over `[start, start + dt)` of planet
@@ -456,8 +473,23 @@ impl World {
             return Err("grid subdivision must be 1–512".into());
         }
         let grid = GeodesicGrid::new(config.grid_subdivision);
-        let terrain = Terrain::generate(&grid, &config.planet, config.seed);
         let years = spin_up_years.round();
+        // Share of the work that goes into growing the landscape.
+        let part = match config.landscape {
+            Landscape::Tectonic(_) if years > 0.0 => 0.7,
+            Landscape::Tectonic(_) => 1.0,
+            Landscape::Noise => 0.0,
+        };
+        let (geology, terrain) = match &config.landscape {
+            Landscape::Tectonic(options) => {
+                let (g, t) =
+                    Geology::generate(&grid, &config.planet, config.seed, options, &mut |f| {
+                        progress(part * f)
+                    });
+                (Some(g), t)
+            }
+            Landscape::Noise => (None, Terrain::generate(&grid, &config.planet, config.seed)),
+        };
         let climate = dirtbox_climate::spin_up(
             &grid,
             &config.planet,
@@ -465,7 +497,7 @@ impl World {
             config.climate.clone(),
             config.start_frozen,
             years,
-            progress,
+            &mut |f| progress(part + (1.0 - part) * f),
         );
         let calendar = config.planet.calendar();
         let life = Biosphere::new(&grid, &terrain, &config.planet, config.life, config.seed);
@@ -482,13 +514,16 @@ impl World {
             climate_mode: StepMode::Diurnal,
             climate_stride: 1,
             mutation_rates: config.mutation_rates,
+            tectonic_speed: 1.0,
             grid,
             terrain,
+            geology,
             climate,
             life,
             vegetation,
             animals,
         };
+        state.follow_volcanoes();
         if config.seed_life {
             state.seed_life();
         }
@@ -501,6 +536,9 @@ impl World {
         }
         if config.run_life {
             world.add_system(Box::new(LifeSystem));
+        }
+        if world.state.geology.is_some() {
+            world.add_system(Box::new(GeologySystem));
         }
         Ok(world)
     }
@@ -575,39 +613,14 @@ impl World {
                 .climate
                 .set_radius(&self.state.grid, planet.body.radius());
         }
+        if let Some(g) = &mut self.state.geology {
+            g.set_planet(&self.state.grid, &self.state.planet, &planet);
+        }
         self.state.calendar = planet.calendar();
         self.state.planet = planet;
+        self.state.follow_volcanoes();
         self.reschedule();
         Ok(())
-    }
-
-    /// Terraforms with a brush. Returns the cells that changed.
-    pub fn apply_brush(&mut self, brush: &Brush) -> Vec<CellId> {
-        let before = self.state.terrain.clone();
-        let changed = self.state.terrain.apply_brush(&self.state.grid, brush);
-        if !changed.is_empty() {
-            self.state.climate.terrain_changed(
-                &self.state.grid,
-                &self.state.planet,
-                &before,
-                &self.state.terrain,
-            );
-            self.state.life.terrain_changed(&self.state.terrain);
-        }
-        changed
-    }
-
-    /// Moves the sea level, flooding or draining the planet.
-    pub fn set_sea_level(&mut self, level: f64) {
-        let before = self.state.terrain.clone();
-        self.state.terrain.set_sea_level(&self.state.grid, level);
-        self.state.climate.terrain_changed(
-            &self.state.grid,
-            &self.state.planet,
-            &before,
-            &self.state.terrain,
-        );
-        self.state.life.terrain_changed(&self.state.terrain);
     }
 
     /// Changes the player's evolution-speed settings; takes effect immediately.
@@ -774,6 +787,7 @@ mod tests {
         let mut w = World::new(WorldConfig {
             seed,
             grid_subdivision: 2,
+            landscape: Landscape::Noise,
             run_climate: false,
             run_life: false,
             ..Default::default()
@@ -882,6 +896,7 @@ mod tests {
         }
         let mut w = World::new(WorldConfig {
             grid_subdivision: 1,
+            landscape: Landscape::Noise,
             run_climate: false,
             ..Default::default()
         })
@@ -894,6 +909,7 @@ mod tests {
     fn climate_runs_on_the_planet_clock_and_is_deterministic() {
         let config = WorldConfig {
             grid_subdivision: 6,
+            landscape: Landscape::Noise,
             run_life: false,
             ..Default::default()
         };
@@ -915,6 +931,7 @@ mod tests {
     fn budgeted_runs_stop_early_and_resume() {
         let mut w = World::new(WorldConfig {
             grid_subdivision: 8,
+            landscape: Landscape::Noise,
             ..Default::default()
         })
         .unwrap();
@@ -928,6 +945,7 @@ mod tests {
     fn planet_edits_and_terraforming_apply_live() {
         let mut w = World::new(WorldConfig {
             grid_subdivision: 8,
+            landscape: Landscape::Noise,
             ..Default::default()
         })
         .unwrap();

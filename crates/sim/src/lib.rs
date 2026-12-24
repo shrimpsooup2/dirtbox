@@ -15,5 +15,6 @@ pub use hash::StateHasher;
 pub use schedule::{Cadence, Clock, StepContext, System};
 pub use settings::{EvolutionSettings, MutationBoost};
 pub use world::{
-    AnimalSystem, ClimateSystem, LIFE_STEP, LifeSystem, World, WorldConfig, WorldState,
+    AnimalSystem, ClimateSystem, GeologySystem, LIFE_STEP, Landscape, LifeSystem, World,
+    WorldConfig, WorldState,
 };

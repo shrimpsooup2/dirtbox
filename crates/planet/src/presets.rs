@@ -1,6 +1,8 @@
 //! Ready-made worlds (design §11.1). Every value can be edited afterwards.
 
-use crate::params::{Atmosphere, Body, Orbit, PlanetParams, Rotation, Star, TerrainParams};
+use crate::params::{
+    Atmosphere, Body, Interior, Orbit, PlanetParams, Rotation, Star, TerrainParams,
+};
 use crate::stars::{Arrangement, Companion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +114,7 @@ impl Preset {
                 roughness: 0.5,
                 tectonic_activity: 1.0,
             },
+            interior: Interior::default(),
         };
         match self {
             Preset::EarthModern => earth,
@@ -138,6 +141,10 @@ impl Preset {
                     ocean_fraction: 0.88,
                     tectonic_activity: 2.0,
                     ..earth.terrain
+                },
+                interior: Interior {
+                    age: 1.0,
+                    ..earth.interior
                 },
                 ..earth
             },

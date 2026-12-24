@@ -1,0 +1,12 @@
+[package]
+name = "dirtbox-geology"
+description = "Plate tectonics, volcanism, isostasy, erosion and sea level on the geodesic grid"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dirtbox-core.workspace = true
+dirtbox-grid.workspace = true
+dirtbox-planet.workspace = true
+rayon = "1.10"

@@ -6,13 +6,14 @@ use dirtbox_chemistry::{Genome, Milestone, Module, moles_per_bar};
 use dirtbox_climate::StepMode;
 use dirtbox_core::SimTime;
 use dirtbox_planet::Preset;
-use dirtbox_sim::{EvolutionSettings, World, WorldConfig};
+use dirtbox_sim::{EvolutionSettings, Landscape, World, WorldConfig};
 
 fn early_world(subdivision: u32, seed_life: bool, tweak: impl FnOnce(&mut WorldConfig)) -> World {
     let mut config = WorldConfig {
         seed: 3,
         grid_subdivision: subdivision,
         seed_life,
+        landscape: Landscape::Noise,
         ..WorldConfig::from_preset(Preset::EarlyEarth)
     };
     tweak(&mut config);

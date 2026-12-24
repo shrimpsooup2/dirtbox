@@ -8,7 +8,7 @@ use dirtbox_core::{SimTime, StepLevel};
 use dirtbox_organism::animal::{Animal, AnimalGenome, Medium, Physiology};
 use dirtbox_organism::{PlantGenome, animal::individual::STARVATION_LIMIT};
 use dirtbox_planet::Preset;
-use dirtbox_sim::{World, WorldConfig};
+use dirtbox_sim::{Landscape, World, WorldConfig};
 
 const DAY: f64 = 86_400.0;
 
@@ -18,6 +18,7 @@ fn world(plants: bool, tweak: impl FnOnce(&mut WorldConfig)) -> World {
     let mut config = WorldConfig {
         seed: 11,
         grid_subdivision: 8,
+        landscape: Landscape::Noise,
         ..WorldConfig::from_preset(Preset::EarthModern)
     };
     // Slow, idle animals may step every ~17 minutes (their guts still set

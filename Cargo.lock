@@ -422,6 +422,7 @@ dependencies = [
  "dirtbox-chemistry",
  "dirtbox-climate",
  "dirtbox-core",
+ "dirtbox-geology",
  "dirtbox-grid",
  "dirtbox-hw",
  "dirtbox-organism",
@@ -442,6 +443,16 @@ dependencies = [
 [[package]]
 name = "dirtbox-core"
 version = "0.1.0"
+
+[[package]]
+name = "dirtbox-geology"
+version = "0.1.0"
+dependencies = [
+ "dirtbox-core",
+ "dirtbox-grid",
+ "dirtbox-planet",
+ "rayon",
+]
 
 [[package]]
 name = "dirtbox-grid"
@@ -484,6 +495,7 @@ dependencies = [
  "dirtbox-chemistry",
  "dirtbox-climate",
  "dirtbox-core",
+ "dirtbox-geology",
  "dirtbox-grid",
  "dirtbox-organism",
  "dirtbox-planet",

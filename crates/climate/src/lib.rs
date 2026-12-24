@@ -19,7 +19,6 @@
 // clearest way to write that.
 #![allow(clippy::needless_range_loop)]
 
-pub mod hydrology;
 pub mod physics;
 pub mod stats;
 pub mod transport;
@@ -31,9 +30,11 @@ use dirtbox_core::consts::{
     ICE_DENSITY, LATENT_FUSION, LATENT_VAPORISATION, R_AIR, SEA_WATER_DENSITY,
 };
 use dirtbox_grid::{CellId, GeodesicGrid};
-use dirtbox_planet::{PlanetParams, Terrain, daily_mean_insolation, instantaneous_insolation};
+use dirtbox_planet::{
+    EARTH_EROSION, PlanetParams, Terrain, daily_mean_insolation, instantaneous_insolation,
+};
 
-pub use hydrology::Drainage;
+pub use dirtbox_planet::Drainage;
 pub use stats::{ClimateZone, MonthlyStats, YearSummary};
 pub use wind::CirculationSummary;
 
@@ -137,6 +138,12 @@ impl Default for ClimateParams {
     }
 }
 
+/// Mean runoff from Earth's land, kg m⁻² s⁻¹ (~1.2 × 10⁹ kg/s in all), Earth's
+/// land area and its whole surface, m².
+const EARTH_RUNOFF: f64 = 8.05e-6;
+const EARTH_LAND_AREA: f64 = 1.49e14;
+const EARTH_AREA: f64 = 5.1e14;
+
 /// Inputs for one climate step.
 pub struct StepInputs<'a> {
     pub grid: &'a GeodesicGrid,
@@ -154,8 +161,12 @@ pub struct StepInputs<'a> {
 /// What a step changed outside the climate itself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StepReport {
-    /// Change in atmospheric CO₂ partial pressure from the carbon cycle, bar.
+    /// Change in atmospheric CO₂ partial pressure from the carbon cycle, bar:
+    /// `outgassed` − `weathered`.
     pub co2_change: f64,
+    /// CO₂ from volcanoes, and CO₂ that weathering turned into limestone, bar.
+    pub outgassed: f64,
+    pub weathered: f64,
     pub diffusion_iterations: usize,
     pub advection_substeps: usize,
 }
@@ -223,6 +234,10 @@ pub struct Climate {
     /// Runoff accumulated since the last routing, kg m⁻².
     runoff_since_routing: Vec<f64>,
     time_since_routing: f64,
+    /// Runoff of about the last year, kg m⁻², fading with age, and the
+    /// planet time it stands for, s.
+    yearly_runoff: Vec<f64>,
+    yearly_time: f64,
     /// Water in the ocean relative to the start, kg. Lets the water budget
     /// close exactly.
     ocean_water: f64,
@@ -317,6 +332,8 @@ impl Climate {
             drainage: Drainage::build(grid, terrain),
             runoff_since_routing: vec![0.0; n],
             time_since_routing: 0.0,
+            yearly_runoff: vec![0.0; n],
+            yearly_time: 0.0,
             ocean_water: 0.0,
             params,
         }
@@ -677,19 +694,25 @@ impl Climate {
         self.phase_changes(terrain, &capacity);
 
         // --- Soil, runoff, rivers -------------------------------------------
+        let fade = (-dt / planet.year_seconds()).exp();
+        self.yearly_time = self.yearly_time * fade + dt;
         for i in 0..n {
+            self.yearly_runoff[i] *= fade;
             if ocean[i] {
                 continue;
             }
+            let mut off = 0.0;
             if self.soil[i] > p.soil_capacity {
-                self.runoff_since_routing[i] += self.soil[i] - p.soil_capacity;
+                off += self.soil[i] - p.soil_capacity;
                 self.soil[i] = p.soil_capacity;
             }
             if self.snow[i] > p.max_snow {
                 // Glaciers flow downhill and calve into the sea.
-                self.runoff_since_routing[i] += self.snow[i] - p.max_snow;
+                off += self.snow[i] - p.max_snow;
                 self.snow[i] = p.max_snow;
             }
+            self.runoff_since_routing[i] += off;
+            self.yearly_runoff[i] += off;
         }
         self.time_since_routing += dt;
         let routing_interval = planet.calendar().day_length.min(86_400.0);
@@ -712,7 +735,12 @@ impl Climate {
 
         // --- Carbon–silicate cycle -------------------------------------------
         if p.carbon_cycle {
-            report.co2_change = self.carbon_change(grid, terrain, planet, dt * input.geologic_rate);
+            let years = dt * input.geologic_rate;
+            report.outgassed = p.outgassing * planet.terrain.tectonic_activity * years;
+            // Guard: weathering cannot take more than the air holds.
+            report.weathered = (p.outgassing * self.weathering(grid, terrain, planet) * years)
+                .min(planet.atmosphere.co2 + report.outgassed);
+            report.co2_change = report.outgassed - report.weathered;
         }
         report
     }
@@ -860,32 +888,38 @@ impl Climate {
         self.time_since_routing = 0.0;
     }
 
-    /// Change in CO₂ (bar) over `geologic_years`: volcanic outgassing minus
-    /// silicate weathering, which grows with runoff and warmth.
-    fn carbon_change(
-        &self,
-        grid: &GeodesicGrid,
-        terrain: &Terrain,
-        planet: &PlanetParams,
-        geologic_years: f64,
-    ) -> f64 {
-        let outgassing = self.params.outgassing * planet.terrain.tectonic_activity;
-        // Weathering normalised to Earth: ~1.2e9 kg/s of runoff at 288 K
-        // balances Earth's outgassing.
-        let earth_area_ratio = planet.body.surface_area() / 5.1e14;
-        let weathering_index: f64 = grid
+    /// Mean runoff of about the last year, kg m⁻² s⁻¹.
+    pub fn annual_runoff(&self, cell: CellId) -> f64 {
+        if self.yearly_time > 0.0 {
+            self.yearly_runoff[cell as usize] / self.yearly_time
+        } else {
+            0.0
+        }
+    }
+
+    /// How fast silicate rock takes CO₂ from the air, relative to Earth today
+    /// (where it balances volcanoes). Water and warmth dissolve rock, some
+    /// rocks faster than others, but only rock that erosion lays bare: on old,
+    /// flat ground a thick blanket of spent soil shuts the water out, while
+    /// rising mountains keep feeding it fresh rock (West 2012).
+    pub fn weathering(&self, grid: &GeodesicGrid, terrain: &Terrain, planet: &PlanetParams) -> f64 {
+        let taken: f64 = grid
             .cells()
             .filter(|&c| !terrain.is_ocean(c))
             .map(|c| {
                 let i = c as usize;
-                let runoff_rate = (self.precipitation[i] - self.evaporation[i]).max(0.0);
-                runoff_rate * self.geo.area[i] * (0.09 * (self.temperature[i] - 288.0)).exp()
+                let dissolving = self.annual_runoff(c) / EARTH_RUNOFF
+                    * (0.09 * (self.temperature[i] - 288.0)).exp()
+                    * terrain.weatherability[i];
+                let exposed = terrain.erosion[i] / EARTH_EROSION;
+                if dissolving <= 0.0 || exposed <= 0.0 {
+                    return 0.0;
+                }
+                2.0 * dissolving * exposed / (dissolving + exposed) * self.geo.area[i]
             })
-            .sum::<f64>()
-            / (1.2e9 * earth_area_ratio);
-        let weathering = self.params.outgassing * weathering_index;
-        let change = (outgassing - weathering) * geologic_years;
-        change.max(-planet.atmosphere.co2)
+            .sum();
+        // Per planet surface, so that worlds of any size compare.
+        taken / (EARTH_LAND_AREA * planet.body.surface_area() / EARTH_AREA)
     }
 
     pub fn summary(&self, grid: &GeodesicGrid, terrain: &Terrain) -> GlobalSummary {
@@ -955,6 +989,9 @@ impl Climate {
             let area = self.geo.area[i];
             self.temperature[i] -= lapse * (land_height(terrain, c) - land_height(before, c));
             let now_ocean = terrain.is_ocean(c);
+            if now_ocean {
+                self.yearly_runoff[i] = 0.0;
+            }
             if now_ocean && !was_ocean[i] {
                 self.ocean_water +=
                     (self.soil[i] + self.snow[i] + self.runoff_since_routing[i]) * area;
@@ -1179,7 +1216,13 @@ pub fn spin_up(
         fine.wind[i] = coarse.wind[ki];
         fine.cloud[i] = coarse.cloud[ki];
         fine.precipitation[i] = coarse.precipitation[ki];
+        fine.yearly_runoff[i] = if fine_ocean {
+            0.0
+        } else {
+            coarse.yearly_runoff[ki]
+        };
     }
+    fine.yearly_time = coarse.yearly_time;
     // Carry the last simulated year over too, so yearly statistics and
     // climate zones are available from the start.
     if let Some(year) = &coarse.stats.last_year {

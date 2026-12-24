@@ -14,6 +14,7 @@ dirtbox-sim = { path = "crates/sim" }
 dirtbox-hw = { path = "crates/hw" }
 dirtbox-planet = { path = "crates/planet" }
 dirtbox-climate = { path = "crates/climate" }
+dirtbox-geology = { path = "crates/geology" }
 dirtbox-chemistry = { path = "crates/chemistry" }
 dirtbox-organism = { path = "crates/organism" }
 

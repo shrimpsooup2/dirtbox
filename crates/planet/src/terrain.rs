@@ -22,7 +22,16 @@ pub struct Terrain {
     /// Hydrothermal vent strength per cell, 0–1 (non-zero only in the ocean).
     /// Vents supply chemical energy for early life (Phase 2).
     pub vents: Vec<f64>,
+    /// How easily each cell's surface rock weathers and gives up its
+    /// minerals, relative to average continental rock (basalt ~4).
+    pub weatherability: Vec<f64>,
+    /// Rate at which rivers, ice and waves strip rock from each cell, m per
+    /// geologic year. Erosion exposes fresh rock to weathering.
+    pub erosion: Vec<f64>,
 }
+
+/// Mean erosion rate of Earth's land, m per year (~20 Gt of sediment a year).
+pub const EARTH_EROSION: f64 = 5.0e-5;
 
 /// What a terraforming brush does inside its radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,6 +112,8 @@ impl Terrain {
             sea_level: 0.0,
             ocean: Vec::new(),
             vents: vec![0.0; grid.cell_count()],
+            weatherability: vec![1.0; grid.cell_count()],
+            erosion: vec![EARTH_EROSION; grid.cell_count()],
         };
         terrain.recompute_ocean(grid);
         for c in grid.cells() {
@@ -125,6 +136,8 @@ impl Terrain {
             sea_level,
             ocean: Vec::new(),
             vents: vec![0.0; grid.cell_count()],
+            weatherability: vec![1.0; grid.cell_count()],
+            erosion: vec![EARTH_EROSION; grid.cell_count()],
         };
         t.recompute_ocean(grid);
         t
@@ -147,6 +160,14 @@ impl Terrain {
         self.elevation[cell as usize] - self.sea_level
     }
 
+    /// Fresh minerals that weathering frees at a cell, relative to average
+    /// ground. Erosion lays bare new rock; old, flat land lies under deep,
+    /// spent soil, poor in phosphorus.
+    pub fn fresh_rock(&self, cell: usize) -> f64 {
+        let e = self.erosion[cell] / EARTH_EROSION;
+        self.weatherability[cell] * 2.0 * e / (1.0 + e)
+    }
+
     /// Fraction of the surface area that is ocean.
     pub fn ocean_fraction(&self, grid: &GeodesicGrid) -> f64 {
         let total: f64 = grid
@@ -160,6 +181,13 @@ impl Terrain {
     /// Moves the sea level (floods or drains the planet).
     pub fn set_sea_level(&mut self, grid: &GeodesicGrid, level: f64) {
         self.sea_level = level.clamp(-ELEVATION_LIMIT, ELEVATION_LIMIT);
+        self.recompute_ocean(grid);
+    }
+
+    /// Replaces the ground's shape, as geology reworks it, m.
+    pub fn reshape(&mut self, grid: &GeodesicGrid, elevation: &[f64], sea_level: f64) {
+        self.elevation.copy_from_slice(elevation);
+        self.sea_level = sea_level;
         self.recompute_ocean(grid);
     }
 

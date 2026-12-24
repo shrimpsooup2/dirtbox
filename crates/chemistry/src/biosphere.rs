@@ -689,7 +689,7 @@ impl Biosphere {
                 w[NIT] += VENT_NITROGEN * vent * years;
                 w[PHOS] += VENT_PHOSPHORUS * vent * years;
             } else {
-                w[PHOS] += WEATHERING_PHOSPHORUS * wet[i] * years;
+                w[PHOS] += WEATHERING_PHOSPHORUS * env.terrain.fresh_rock(i) * wet[i] * years;
             }
 
             // Reductants burn oxygen quickly, or settle out as minerals.

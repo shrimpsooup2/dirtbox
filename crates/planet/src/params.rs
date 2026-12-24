@@ -183,9 +183,36 @@ pub struct TerrainParams {
     pub ocean_depth: f64,
     /// 0–1: how rugged the land is.
     pub roughness: f64,
-    /// Strength of volcanism and plate activity, 1 = Earth. Sets vent output
-    /// and CO₂ outgassing.
+    /// Strength of volcanism, 1 = Earth today. Scales CO₂ outgassing and the
+    /// reduced gases and minerals volcanoes supply. When the geology runs it
+    /// is *derived*: the geology writes the volcanism it finds here. Without
+    /// geology it is simply a setting.
     pub tectonic_activity: f64,
+}
+
+/// What drives the planet's geology: its age and inner heat.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interior {
+    /// Time since the planet formed, Gyr. Young planets are hotter inside.
+    pub age: f64,
+    /// Radioactive elements (U, Th, K) per kg of mantle, relative to Earth's.
+    pub radiogenic: f64,
+    /// Player's multiplier on the vigour of mantle flow; 1 = what the
+    /// planet's own heat gives.
+    pub vigour: f64,
+    /// Fixes `TerrainParams::tectonic_activity` instead of deriving it.
+    pub activity_override: Option<f64>,
+}
+
+impl Default for Interior {
+    fn default() -> Self {
+        Self {
+            age: 4.5,
+            radiogenic: 1.0,
+            vigour: 1.0,
+            activity_override: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,6 +227,7 @@ pub struct PlanetParams {
     pub body: Body,
     pub atmosphere: Atmosphere,
     pub terrain: TerrainParams,
+    pub interior: Interior,
 }
 
 impl PlanetParams {
@@ -258,6 +286,19 @@ impl PlanetParams {
         check(
             (0.0..=1.0).contains(&self.terrain.ocean_fraction),
             "ocean fraction must be 0–1",
+        )?;
+        let i = &self.interior;
+        check(
+            (0.05..=14.0).contains(&i.age),
+            "planet age must be 0.05–14 billion years",
+        )?;
+        check(
+            (0.0..=20.0).contains(&i.radiogenic),
+            "radiogenic heat must be 0–20 × Earth's",
+        )?;
+        check(
+            (0.1..=10.0).contains(&i.vigour),
+            "mantle vigour must be 0.1–10",
         )?;
         Ok(())
     }

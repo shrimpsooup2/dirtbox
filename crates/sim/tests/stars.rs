@@ -5,7 +5,7 @@ use dirtbox_climate::StepMode;
 use dirtbox_core::SimTime;
 use dirtbox_organism::PlantGenome;
 use dirtbox_planet::{Preset, Star};
-use dirtbox_sim::{EvolutionSettings, World, WorldConfig};
+use dirtbox_sim::{EvolutionSettings, Landscape, World, WorldConfig};
 
 fn world(config: WorldConfig, mode: StepMode) -> World {
     let mut w = World::with_spin_up(config, 2.0, &mut |_| {}).unwrap();
@@ -25,6 +25,7 @@ fn twin_suns_make_a_livable_climate() {
     let config = WorldConfig {
         grid_subdivision: 10,
         seed_life: false,
+        landscape: Landscape::Noise,
         ..WorldConfig::from_preset(Preset::TwinSuns)
     };
     let mut w = world(config, StepMode::DailyMean);
@@ -45,6 +46,7 @@ fn a_distant_companion_lights_the_night_side() {
         grid_subdivision: 8,
         run_life: false,
         seed_life: false,
+        landscape: Landscape::Noise,
         ..WorldConfig::from_preset(Preset::DistantCompanion)
     };
     let mut w = world(config, StepMode::Diurnal);
@@ -87,6 +89,7 @@ fn plants_adapt_their_pigments_to_a_red_star() {
                 mutation_multiplier: 6.0,
                 ..Default::default()
             },
+            landscape: Landscape::Noise,
             ..WorldConfig::from_preset(Preset::EarthModern)
         };
         config.planet.star = star;

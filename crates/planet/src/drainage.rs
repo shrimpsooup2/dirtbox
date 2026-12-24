@@ -9,8 +9,8 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use crate::terrain::Terrain;
 use dirtbox_grid::{CellId, GeodesicGrid};
-use dirtbox_planet::Terrain;
 
 pub struct Drainage {
     /// Downstream neighbour of each land cell (`None` for ocean cells and the
@@ -119,7 +119,7 @@ impl Drainage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dirtbox_planet::Preset;
+    use crate::presets::Preset;
 
     #[test]
     fn all_land_drains_and_flow_is_conserved() {

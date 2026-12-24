@@ -216,6 +216,8 @@ struct YearContext<'a> {
     registry: &'a Lineages<PlantGenome>,
     clim: &'a [[Month; 12]],
     ocean: &'a [bool],
+    /// Fresh minerals from the rock, relative to average ground.
+    minerals: &'a [f64],
     habitat: &'a [f64],
     /// Share of a cell's dispersing seeds that cross into a neighbour: seeds
     /// travel kilometres, cells are hundreds of kilometres wide.
@@ -671,11 +673,15 @@ impl Vegetation {
             .iter()
             .map(|a| (SEED_RANGE / a.sqrt()).min(1.0))
             .collect();
+        let minerals: Vec<f64> = (0..ocean.len())
+            .map(|i| env.terrain.fresh_rock(i))
+            .collect();
         let ctx = YearContext {
             crossing: &crossing,
             registry: &self.registry,
             clim: &self.clim,
             ocean,
+            minerals: &minerals,
             habitat: &habitat,
             co2_factor: atm.co2 / (atm.co2 + CO2_HALF),
             co2_fraction: atm.co2 / atm.pressure_bar().max(1e-9),
@@ -962,7 +968,7 @@ fn grow_cell(
     if !ocean {
         // Roots and their fungi dissolve rock, freeing phosphorus.
         let roots: f64 = cohorts.iter().map(|c| c.root).sum();
-        pool[PHOS] += ROCK_PHOSPHORUS * (roots / (roots + 5.0)) * mean_wet;
+        pool[PHOS] += ROCK_PHOSPHORUS * ctx.minerals[i] * (roots / (roots + 5.0)) * mean_wet;
     }
     let mut to_litter = |c: f64, n: f64| {
         *litter += c;
@@ -1575,6 +1581,7 @@ mod tests {
                     registry: &self.registry,
                     clim: &self.clim,
                     ocean: &[false],
+                    minerals: &[1.0],
                     habitat: &[1.0],
                     crossing: &[1.0],
                     co2_factor: 4e-4 / (4e-4 + CO2_HALF),
