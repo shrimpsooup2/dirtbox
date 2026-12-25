@@ -74,7 +74,7 @@ COMMANDS:
                    --brains <n>         brains in a round (default 64)
                    --each <n>           animals with each brain in each world (default 5)
                    --worlds <n>         worlds that each brain is tried in (default 4)
-                   --days <d>           length of a trial, days of their life (default 3)
+                   --days <d>           length of a trial, days of their life (default 8)
                    --seed <s>           seed (default 1)
                    --start <file>       begin with this brain
                    --out <file>         write the best brain here

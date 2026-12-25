@@ -1,19 +1,82 @@
-# Instincts of a browser, raised by `dirtbox nursery` in 20 rounds.
-brain trace 7864 pleasure 0.947 pain 1.000
-neuron thrust lag 37.8 bias -0.811
-neuron turn lag 12.1 bias 0.039
-neuron eat lag 61.3 bias 0.371
-neuron drink lag 33.3 bias 0.047
-neuron plunge lag 49.7 bias -0.229
-neuron n5 lag 21.7 bias 0.000
-gut -> thrust -1.330
-scent-b -> turn -1.346
-drink -> thrust 1.295
-smells-food-right -> eat -1.434 learns 0.427
-smells-food-right -> n5 1.623
-afloat -> plunge -1.523
-gut -> plunge -1.858
-thirst -> plunge -0.378
-n5 -> turn -1.021 learns -0.774
-rises-right -> eat -0.238
-sees-water-left -> n5 1.665 learns 0.098
+# Instincts of a snail, raised by `dirtbox nursery`: the deer's after 90 rounds, then
+# 80 rounds in a snail's body.
+brain trace 11409 pleasure 1.444 pain 1.338
+neuron thrust lag 123.9 bias -1.028
+neuron turn lag 16.5 bias 0.045
+neuron eat lag 98.6 bias -1.166
+neuron drink lag 1963.2 bias 0.121
+neuron plunge lag 556.5 bias 0.160
+neuron n5 lag 10.9 bias 0.000
+gut -> thrust -3.883
+afloat -> plunge -1.472
+gut -> plunge -0.472
+rises-right -> eat -0.484
+juicy -> eat 1.248 learns -0.172
+scent-a -> thrust 1.059
+smells-water-left -> eat -0.160 learns -0.213
+sees-food-left -> thrust 0.905 learns 0.235
+thirst -> eat -0.270 learns -0.291
+warmth -> eat -0.049
+edge -> eat -1.103
+afloat -> eat -0.950
+light -> turn 0.218 learns -1.554
+sees-food-left -> turn 0.457 learns -1.554
+sees-food-right -> turn -0.457 learns -1.554
+sees-water-left -> turn 0.180 learns -1.554
+sees-water-right -> turn 0.384 learns -1.554
+hunger -> eat 0.337
+fat -> n5 1.000
+gut -> eat -0.995
+breathless -> eat 0.901
+sick -> eat 0.382
+smells-food-left -> plunge -1.888
+smells-food-right -> plunge -0.808
+smells-water-left -> plunge -1.380
+smells-water-right -> plunge -1.359
+rises-right -> thrust 0.920 learns 0.190
+gut -> drink -0.062 learns -0.094
+rich -> eat -0.128 learns 3.098
+scent-a -> eat 0.478 learns 0.048
+drink -> thrust -2.021
+light -> drink -0.466 learns -0.696
+sees-food-left -> drink -0.182 learns -0.696
+sees-food-right -> drink -0.182
+sees-water-left -> drink 1.012 learns -0.696
+sees-water-right -> drink 1.012 learns -0.580
+hunger -> drink -0.276
+fat -> drink 0.536
+thirst -> drink 0.344
+sick -> drink 0.098
+hunger -> plunge -0.365
+breathless -> plunge -1.214
+warmth -> plunge 0.546
+edge -> plunge 0.633 learns 0.750
+breathless -> drink 0.751 learns 0.868
+fat -> turn 0.631 learns 0.406
+smells-food-left -> turn -0.043 learns 0.182
+smells-water-left -> turn 0.043 learns 0.182
+smells-water-right -> turn -0.043 learns 0.182
+gut -> turn -0.115
+breathless -> turn -0.297
+sick -> turn -1.319
+thirst -> turn -0.102
+fat -> plunge 0.443
+thirst -> plunge 0.992
+sick -> plunge -0.645
+edge -> thrust 0.103
+sees-food-left -> eat -0.120
+sees-water-right -> eat -0.058
+rises-right -> turn -0.340
+water-here -> drink 0.432 learns 0.924
+sees-food-left -> plunge 0.486 learns -2.515
+sees-water-right -> plunge 0.025 learns -2.515
+scent-a -> plunge 0.065
+scent-b -> plunge -0.815
+water-here -> eat 0.429 learns -0.078
+food-here -> eat 0.552 learns -0.078
+rises-ahead -> eat 0.734
+sees-water-left -> plunge 0.221
+smells-water-left -> drink -0.554
+water-here -> thrust 0.149
+food-here -> thrust 0.177
+n5 -> eat 0.051

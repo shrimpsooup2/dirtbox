@@ -5,13 +5,11 @@ size, atmosphere, terrain and disasters. Life starts as simple bacteria, gets a
 kit of physical building blocks and a neural brain, pays real energy and matter
 costs for everything it does, and evolves to fit the world you made.
 
-> Status: **design v0.13**. Phases 0 (foundations), 1 (planet and climate,
+> Status: **design v0.14**. Phases 0 (foundations), 1 (planet and climate,
 > plus terraforming), 2 (chemistry and the microbial era), 3
 > (multicellularity and producers), 4 (motile bodies and metabolism), G
-> (geology and plate tectonics) and W (water) are done. W was built in stages:
-> W1, water in the landscape (§4.10.1), W2, water chemistry (§4.10.2), W3,
-> plants and water (§4.10.3), W4, animals and water (§4.10.4), and W5, water on
-> the living surface (§4.10.5).
+> (geology and plate tectonics), W (water, in five stages, §4.10.1–§4.10.5) and
+> 5 (brains, §8.5) are done.
 
 ---
 
@@ -614,9 +612,9 @@ mass; each animal gets it as a separate, varying **body-water pool** with an
 exact ledger.
 
 **Water in:**
-- *Drinking* where the animal stands at water. Until Phase 5 it happens on
-  its own, like eating; then *thirst* becomes a brain input and *drink* an
-  actuator.
+- *Drinking* where the animal stands at water. *Thirst* is a sense and
+  *drink* an act of its brain (§8.5); a body without a brain drinks whenever
+  it lacks water.
 - *Water in food:* leaves ~75%, prey ~70%, litter much less.
 - *Metabolic water* from burning food: 1.07 g per g of fat, 0.56 per g of
   carbohydrate, 0.40 per g of protein. A kangaroo rat lives on this and its
@@ -722,7 +720,7 @@ Order:
 | **W2 Water chemistry** ✓ (chemistry) | Lake, river and wetland pools and strains; salinity tolerance; O₂ solubility, stratification and anoxia | Wetlands emit methane and build peat; warm stratified lakes go anoxic at depth; salt-loving strains take over salt lakes |
 | **W3 Plants and water** ✓ (organism) | Rooting depth with soil layers, succulence, C4 and CAM, the hydraulic height limit, waterlogging and salt tolerance, aquatic forms, frozen-soil drought, seeds carried by water | Trees and grass coexist in savannas by rooting depth; the tallest trees grow in wet, mild climates; reeds and mangroves evolve on wet coasts; halophytes ring salt lakes; succulents appear in seasonal deserts |
 | **W4 Animals and water** ✓ (organism) | Body water and its ledger; food and metabolic water; drinking; skin, breath, urine and faeces losses; nitrogen-waste and kidney genes; gills; evaporative cooling; osmoregulation; dehydration death; dormancy | Water ledgers exact. A snail in dry air dries out unless dormant and lives in humid air. A desert-built body lives without drinking. A freshwater body in the sea pays heavily or dies without salt-handling parts. Heat stress costs water |
-| **W5 Water on the living surface** ✓ (organism) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons |
+| **W5 Water on the living surface** ✓ (organism) | Position-based medium, river crossings at real width, thirst and drink | Animals cross rivers only by swimming them; with brains, water holes concentrate animals in dry seasons (*not seen yet: in a drought they walk to greener land instead, §8.5*) |
 
 ### 4.10.1 As built in stage W1
 
@@ -1176,7 +1174,8 @@ animal checked against the map:
 - Snails by the five widest rivers of a world come to the bank and never get across,
   in 240,000 steps.
 - Otters cross 69 times, and never without swimming.
-- That thirst leads animals to water is checked with brains (§8).
+- That thirst gathers animals at water was left for brains to show. It doesn't, so far:
+  see the known limits of §8.5.
 
 **Known limits**
 - Rivers don't fork or meander within a cell, and floods don't leave their beds.
@@ -1521,8 +1520,8 @@ defence and reproduction. Seeds disperse by wind, gravity, animals or water.
 ### 7.8 As built in Phase 4
 
 Animals are individuals on the sim clock, at real body sizes, burning real
-watts. There are no brains yet: each one forages by a correlated random walk,
-and Phase 5 will steer it.
+watts. Without a brain each one forages by a correlated random walk; Phase 5
+added brains that steer (§8.5).
 
 - **Body plan.** A genome is a list of part genes from 14 kinds: mouth, gut,
   muscle, fin, leg, cilia, skeleton, fat, integument, armour, eye,
@@ -1630,9 +1629,8 @@ and Phase 5 will steer it.
 - **Not yet:**
   - lactation and flight;
   - oxygen drawn from the air by animals and plants (they exchange CO₂ but not O₂);
-  - choosing what to eat, which waits for brains. Feeding is
-    non-selective, so a snail on grass eats mostly litter, as real ones
-    largely do.
+  - choosing what to eat, which came with brains (§8.5). A body without one
+    eats whatever it comes upon.
 
 ---
 
@@ -1665,7 +1663,123 @@ offspring care, **dig, grab/drop, place, push, secrete** (§9).
 `E_brain = n_neurons·c_neuron + n_synapses·c_synapse + Σ|activity|·c_activity`,
 plus a build cost. Brain update rate is an evolvable trait. Calibration target:
 a large-brained endotherm spends roughly 10–25% of its basal budget on its
-brain.
+brain. (*As built, the cost is that of the neural tissue; see §8.5.*)
+
+### 8.5 As built in Phase 5
+
+The code is in `crates/organism/src/animal`: `brain.rs` (networks, learning and
+their genes), `step/senses.rs` (what organs report) and `step/feeding.rs` (what the
+mouth does with it). `crates/sim/src/nursery.rs` raises instincts.
+
+**The network**
+- Neurons follow their input with a lag of their own, from 1 s to a day, and each
+  step solves that decay exactly, so no sub-steps are needed. The first five neurons
+  of every brain are its motor commands: *thrust, turn, eat, drink* and *plunge* (go
+  into the water, or out of it). Everything behind them evolves.
+- Mutation shifts weights, lags and learning rates, and grows or loses synapses and
+  neurons. Nerves grow in bundles, from all that one organ senses to one neuron, and
+  mirrored on both sides of the body. Half of the new nerves of the mouth end at the
+  jaws beside it, the rest anywhere. This is the one place where the anatomy favours a
+  connection; its strength, its sign and whether it learns are left to evolution.
+- **The price of thinking is its tissue.** A model neuron stands for a crowd of real
+  ones. A large network in little neural tissue is noisy, and tissue is dear to keep,
+  so no formula like that of §8.4 is needed.
+
+**What goes in.** 27 senses, each from an organ that costs upkeep:
+
+| Organ | Reports |
+|---|---|
+| Eyes (a deer sees 1.1 km) | light, and greenery and water to the left and right; a tenth as far by night |
+| Nose (a deer smells 200 m, a snail 3 m) | greenery and damp to the left and right |
+| Balance | how the ground rises ahead and to the right |
+| Innards | room for sugar, fat, a full gut, thirst, breathlessness, sickness |
+| Skin | warmth, a bank in its way, water around it |
+| Mouth | water at hand, food at hand, and the taste of what it eats: juice, toughness, protein and two scents |
+
+**Eating by taste.** The mouth comes upon each kind of plant, litter and crust in
+proportion to how much lies there, and takes or leaves each by its taste. The brain
+sets the mood in which it judges.
+
+**Poison and learning**
+- Leaves can hold poison, which costs the plant carbon, and have two scents that mean
+  nothing by themselves. Poison passes into the blood and the liver takes it apart. A
+  sick body is weak and digests badly, and four times the dose that makes it very sick
+  kills. A stronger liver costs upkeep.
+- A synapse keeps a trace of what it carried while the animal ate. Getting sicker, or
+  better, or well fed, then changes it in proportion to that trace. This is
+  conditioned taste aversion (Garcia & Koelling 1966): which scent means sickness is
+  learned anew in every life.
+
+**Where instincts come from.** A newborn deer can walk and graze, which took ages of
+selection. Rather than wire that by hand, `dirtbox nursery` does the selecting: it
+sets animals with many different brains loose in four small worlds, under the same
+physics as everywhere else, and breeds from those that end up with the most energy.
+- In every world two grasses look alike and one of them is poisonous, but which scent
+  gives it away differs from world to world. No inherited taste gets that right
+  everywhere, so only learning pays.
+- In half of the worlds the animals start in land that is in its dry season, where it
+  hardly rains and three quarters or more of the leaves have withered.
+- Snails and deer come with the brains found this way, and hares with the deer's
+  (`animal/instincts/*.brain`, which are short lists that people can read). After
+  that, brains evolve in the world with everything else.
+- A body without neural tissue, or whose brain gene is empty, wanders and eats what it
+  finds, as in Phase 4.
+
+**Flaws that brains brought to light, each traced to its cause:**
+- *Deer lived off soil crusts.* A mouth can now shave no closer to the ground than its
+  size allows: a snail rasps a film off a stone, of which a deer's lips feel nothing.
+- *There was fifteen times more litter to eat than leaves.* The litter pool also holds
+  dead roots, wood and humus. Only 6% of it lies on top and can be eaten.
+- *Good and bad plants could not be told apart by place.* Every mouthful was the mean
+  of the cell. Sparse plants now stand together with bare ground between them, and each
+  kind has stands of its own, so where an animal goes decides what it eats.
+- *Grass was as juicy in drought as after rain*, so nothing ever had to drink. Plants
+  already dropped their leaves in months that weren't worth it; animals now find those
+  leaves withered, as dry and poor as litter. Savanna grass kept a fifth of its blades
+  green through any drought; the real thing dies back to the ground, and now so does
+  ours.
+- *Learning by how sick it is* blamed the good food eaten while an old meal wore off.
+  What teaches is the change.
+- *Learning hardly evolved in short trials.* It costs mistakes first and pays later:
+  nothing in four days, 1–3 days' worth of upkeep in ten. Trials now last eight days.
+
+**Exit checks** (`crates/sim/tests/phase5_exit.rs`), in worlds that no brain was
+raised in:
+- *Agents beat random at finding food.* Energy won in three days, in days of upkeep:
+
+| | Raised | No brain | Best of 12 random brains | Middle one |
+|---|---|---|---|---|
+| Deer | +1.7 | +0.4 | −19 | −37 |
+| Snail | +8.8 | +5.1 | +7.1 | −1.7 |
+
+- *Learned avoidance of toxic food.* Two grasses differ only in scent and one is
+  poisonous. Share of the bad one in what deer eat, on the first and the sixth day, and
+  how it is for the same deer when they can't learn:
+
+| Poisonous | First day | Sixth day | Sixth day, not learning |
+|---|---|---|---|
+| Plant 0 | 47% | 22% | 82% |
+| Plant 1 | 4% | 1% | 3% |
+
+  These deer are born with a liking for the scent of plant 0, which came about by chance.
+  Learning overrules it when that plant is the bad one.
+- *They leave a drought.* Four days after deer are set down in withered grassland, 98%
+  have left for greener land and they hold 100% of their water. Of the bodies without a
+  brain none has left, and they are down to 69%. Deer set down on green land stay there.
+- Books balance and runs replay exactly.
+
+**Known limits**
+- Drought does not gather animals at water holes, as stage W5 expected. Deer in it live
+  on what is still green, which holds water enough, as kudu do. And they walk away: on
+  the scaled-down living surface a cell 600 km wide is only 3.5 km across, so
+  greener land is an hour or two off. Water holes should matter to grazers that live on
+  straw, and where there is nowhere greener to go.
+- Eyes see how much greenery there is, not what kind. Animals don't see each other yet;
+  that comes with Phase 6 and its predators.
+- There is no sound, no memory of places and no social life.
+- Attack, mate, signal, sleep and care are not commands yet, and neither is anything
+  of §9.
+- Withered leaves lose their poison at once.
 
 ---
 
@@ -1856,8 +1970,7 @@ crates/
   climate/     energy balance, wind, hydrology, ice, fire
   chemistry/   element pools, cycles, strain fields, microscope mode
   material/    sparse world material layer, loose objects (§9)
-  organism/    genome, development, parts, body physics, metabolism, producer cohorts
-  brain/       CTRNN, plasticity, cost accounting
+  organism/    genome, development, parts, body physics, metabolism, brains, producer cohorts
   evolution/   reproduction, recombination, mutation, speciation, phylogeny
   viewer/      3D globe (OpenGL), overlays, time controls, settings, calibration UI  [Phase 0 ✓]
 ```
@@ -1994,7 +2107,7 @@ negative pools), headless scenario tests, and benchmarks.
 | **4. Motile bodies & metabolism** ✓ | Part catalog, development, body physics, digestion, adaptive block stepping | Energy budgets balance; starvation and growth work (all tested, plus exact carbon, breeding and replay) |
 | **G. Geology & plate tectonics** ✓ | Lithosphere state, plates with force-balance motion, boundaries, isostasy, arcs and hotspots, erosion and sediment, soils, spatial weathering and outgassing, sea level, tectonic world generation, deep-time mode (§4.9) | Ocean-floor age and depth; mountains rise and erode; hotspot chains; supercontinent assembly and rifting; uplift draws down CO₂; stagnant lid on small worlds (all tested, plus exact rock and carbon and replay) |
 | **W. Water** (after G, before 5) ✓ | Sub-cell lakes, rivers and wetlands; groundwater, springs, glaciers, permafrost and salt; lake and wetland chemistry; plants' rooting depth, hydraulics, waterlogging and salt; animals' body water, kidneys, gills and osmoregulation; rivers on the living surface (§4.10) | Water and salt conserved; salt lakes in dry closed basins and fresh ones in wet; glaciers and permafrost follow climate; savanna, reed and mangrove forms evolve; desert and freshwater bodies pay their water costs |
-| **5. Brains** | CTRNN, sensors, actuators, plasticity, brain costs | Agents beat random at finding food; learned avoidance of toxic food |
+| **5. Brains** ✓ | CTRNN, sensors, actuators, plasticity, brain costs, plant poisons, a nursery for instincts (§8.5) | Agents beat random at finding food; learned avoidance of toxic food (both tested, plus exact energy and carbon and replay) |
 | **6. Evolution & ecology** | Reproduction, recombination, speciation, phylogeny, pathogens | Stable predator–prey over 100+ generations; a speciation event |
 | **7. Environment interaction** | Material layer, loose objects, dig/grab/place/secrete, shelter physics, dam hydrology | A dug burrow measurably damps temperature; any lineage that evolves to use it |
 | **8. God tools & disasters** | Disasters, organism editing, selective pressures (live planet edits and terraforming arrived in Phase 1) | An impact winter gives an extinction and a recovery |
@@ -2071,3 +2184,7 @@ negative pools), headless scenario tests, and benchmarks.
 | 36 | Fast growth costs upkeep | The gene for growth was free, so evolution would have driven it to its bound. Measurements on fast-growing salmon set the price |
 | 37 | Mud is a habitat of its own | Methane faded because marsh water and mud were one layer, and a rule that kept hunters from their prey there hid only part of it. The mud is now a dark layer under airy water with real diffusion between them, and that rule is gone. Dormancy now slows a strain's whole pace of life, so spores neither grow nor die to speak of; before, it only softened some deaths |
 | 38 | Rivers are lines with a real width | Shrunk with the rest of the living surface, a river 100 m wide would be a puddle and stop dividing species. An animal that enters one leaves the map until it has swum the real distance, at the real cost and risk |
+| 39 | Thinking is paid for in tissue | A cost per neuron and synapse would have needed three made-up numbers. Neural tissue already has a measured upkeep, and the fewer real cells stand behind a model neuron, the noisier it is, so small brains stay simple for a reason |
+| 40 | Instincts are raised, not written | Hand-wired deer would be scripted behaviour. Random brains starve before selection can work in the open world. A nursery does the ages of selection that came before, in the real physics, and only its result is shipped |
+| 41 | Poison is a chemical, danger is learned | Plants carry a poison and a scent as separate genes, and neither the animal nor the code knows which scent goes with which poison. The link is learned from sickness |
+| 42 | Food lies where it grows | Mouthfuls that were the mean of a cell gave an animal nothing to choose or look for. Plants now stand in clumps and stands, with the means of each cell unchanged |

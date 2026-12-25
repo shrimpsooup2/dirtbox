@@ -10,7 +10,7 @@
 //! the worlds are set in dry country, where leaves alone don't quench thirst.
 
 use dirtbox_climate::StepMode;
-use dirtbox_core::{Rng, SimTime};
+use dirtbox_core::{Rng, SimTime, StepLevel};
 use dirtbox_grid::CellId;
 use dirtbox_organism::PlantGenome;
 use dirtbox_organism::animal::brain::BrainGene;
@@ -37,8 +37,12 @@ const COUNTS: usize = 24;
 const FAR: f64 = 3.0;
 /// Least that a brain's last round counts among all that it has done.
 const NEWS: f64 = 0.3;
+/// Longest step of an animal that hardly moves, s.
+const LONGEST_STEP: f64 = 64.0;
 /// Rain in dry lands, kg m⁻² s⁻¹ (a mm a day).
 const DRY: f64 = 1.0 / 86_400.0;
+/// Share of the leaves that are still green at most in the dry season.
+const STILL_GREEN: f64 = 0.25;
 /// Rounds that a brain must have done well in before it counts as the best.
 const PROVEN: u32 = 3;
 
@@ -63,7 +67,7 @@ impl Default for NurseryOptions {
             worlds: 4,
             brains: 64,
             animals: 5,
-            days: 3.0,
+            days: 8.0,
             plant_years: 2.0,
         }
     }
@@ -141,6 +145,9 @@ pub fn ground(seed: u64, plants: &[PlantGenome], years: f64) -> Result<World, St
     };
     config.animals.mutation_rate = 0.0;
     config.animals.structural_rate = 0.0;
+    let finest = config.time.finest_step;
+    config.time.coarsest_step =
+        StepLevel::for_max_seconds(LONGEST_STEP, finest, StepLevel::new(StepLevel::MAX));
     let mut world = World::with_spin_up(config, 3.0, &mut |_| {})?;
     world.set_climate_mode(StepMode::DailyMean);
     let land: Vec<CellId> = {
@@ -166,18 +173,22 @@ pub fn ground(seed: u64, plants: &[PlantGenome], years: f64) -> Result<World, St
 }
 
 /// Land that is neither frozen nor scorching and grows something, or only the
-/// `dry` part of it, where it hardly rains at the moment.
+/// part of it that is in its `dry` season: it hardly rains, and most of the
+/// leaves have withered. Those that are still green quench the thirst of an
+/// animal that finds enough of them, as they do a kudu's.
 pub fn homes(world: &World, dry: bool) -> Vec<CellId> {
     let s = world.state();
-    let most = if dry { DRY } else { f64::MAX };
     s.grid
         .cells()
         .filter(|&c| {
             let t = s.climate.temperature[c as usize];
+            let [green, withered] = s.vegetation.fodder(c, 1.0);
+            let parched = s.climate.precipitation[c as usize] < DRY
+                && green < STILL_GREEN * (green + withered);
             !s.terrain.is_ocean(c)
                 && (280.0..306.0).contains(&t)
-                && s.vegetation.reachable_leaves(c, 1.0) > 0.02
-                && s.climate.precipitation[c as usize] < most
+                && green + withered > 0.02
+                && (parched || !dry)
         })
         .collect()
 }
@@ -277,7 +288,9 @@ impl Nursery {
                 // Half of them are lands where water has to be looked for.
                 let cells = homes(&world, k % 4 >= 2);
                 if cells.is_empty() {
-                    return Err(format!("nothing grows in nursery world {seed}"));
+                    return Err(format!(
+                        "no fit homes in nursery world {seed}; try another seed"
+                    ));
                 }
                 Ok(Ground { world, cells })
             })

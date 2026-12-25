@@ -393,9 +393,9 @@ impl Vegetation {
     }
 
     /// Leaf carbon an eater reaching `reach` m above the ground can get at in
-    /// a cell, mol C m⁻², green or withered. Green leaves are spread over a
-    /// plant's height, so a short eater reaches all of a herb but only the
-    /// lowest part of a tree.
+    /// a cell at this time of year, mol C m⁻², not counting withered ones.
+    /// Leaves are spread over a plant's height, so a short eater reaches all of
+    /// a herb but only the lowest part of a tree.
     pub fn reachable_leaves(&self, cell: CellId, reach: f64) -> f64 {
         Place::ALL
             .iter()
@@ -403,11 +403,17 @@ impl Vegetation {
             .sum()
     }
 
+    /// Leaves on the plants of a cell that an eater reaching `reach` m above the
+    /// ground can get at, mol C m⁻²: green ones and withered ones.
+    pub fn fodder(&self, cell: CellId, reach: f64) -> [f64; 2] {
+        let all = Place::ALL.iter();
+        let all = all.flat_map(|&place| self.forage(cell, place, reach));
+        all.fold([0.0; 2], |s, f| [s[0] + f.leaves, s[1] + f.withered])
+    }
+
     /// The same of the plants in one place of the cell only.
     pub fn leaves_at(&self, cell: CellId, place: Place, reach: f64) -> f64 {
-        self.forage(cell, place, reach)
-            .map(|f| f.leaves + f.withered)
-            .sum()
+        self.forage(cell, place, reach).map(|f| f.leaves).sum()
     }
 
     /// What each cohort in one place of a cell offers an eater that reaches

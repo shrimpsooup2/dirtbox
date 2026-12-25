@@ -506,7 +506,7 @@ impl BrainGene {
 
     fn grow_synapse(&mut self, rng: &mut Rng) {
         let from = rng.below((SENSES + self.neurons.len()) as u64) as u16;
-        let to = rng.below(self.neurons.len() as u64) as u16;
+        let to = self.reaches(from, rng);
         let weight = rng.normal() as f32;
         let learning = plasticity(rng);
         self.join(from, to, weight, learning);
@@ -518,7 +518,7 @@ impl BrainGene {
     /// side makes it turn right on the other.
     fn grow_nerve(&mut self, rng: &mut Rng) {
         let organ = ORGANS[rng.below(ORGANS.len() as u64) as usize].clone();
-        let to = rng.below(self.neurons.len() as u64) as u16;
+        let to = self.reaches(organ.start as u16, rng);
         let learning = plasticity(rng);
         let opposed = match to as usize {
             t if t == Act::Turn.index() => true,
@@ -538,6 +538,16 @@ impl BrainGene {
                 _ => 0.5 * rng.normal() as f32,
             };
             self.join(from, to, weight, learning);
+        }
+    }
+
+    /// The neuron that a new nerve from `from` grows to: any, but every other
+    /// nerve of the tongue and palate ends at the jaws beside them.
+    fn reaches(&self, from: u16, rng: &mut Rng) -> u16 {
+        if (FIRST_TASTE..SENSES).contains(&(from as usize)) && rng.chance(0.5) {
+            Act::Eat as u16
+        } else {
+            rng.below(self.neurons.len() as u64) as u16
         }
     }
 

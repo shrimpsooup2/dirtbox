@@ -22,8 +22,8 @@ tectonics) and W (water, from the landscape to the bodies of animals) are done.
 | `crates/geology` | Plates that move by a balance of forces, crust and mantle, volcanoes, mountains, erosion and sediment, sea level, and growing worlds with a tectonic history |
 | `crates/climate` | Energy balance with a gray greenhouse, circulation-cell winds, clouds, rain and snow, sea ice, soils, groundwater, wetlands, rivers, lakes with layers and ice, glaciers, permafrost, salt, coastal tides, climate zones, optional carbon cycle with weathering per cell |
 | `crates/chemistry` | Dissolved pools in seas, soils, marshes and lakes; microbial genomes with eight metabolic pathways and salt tolerance; strain fields, metabolism, dispersal by water, mutation, milestones; carbon dissolved in the sea |
-| `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds and evolution), litter and peat, and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, a population on the living surface) |
-| `crates/sim` | The world (planet, geology, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing |
+| `crates/organism` | Multicellular producers (plant genomes, vegetation cohorts with canopy light, water and nutrient costs, wood, seeds, poisons and evolution), litter and peat, and animals (part-based bodies, physiology, digestion, growth, breeding, ageing, brains that evolve and learn, a population on the living surface) |
+| `crates/sim` | The world (planet, geology, climate, life, plants, animals), multi-rate scheduler, spin-up, live edits, fast-forward, state hashing, and the nursery that raises instincts |
 | `crates/hw` | Hardware detection, calibration benchmark, population-budget recommendation |
 | `crates/cli` | The `dirtbox` command-line tool |
 | `crates/viewer` | The 3D globe: satellite view, climate, life and geology overlays, Life and Geology tabs, planet editor, terraforming, new-world dialog, cell inspector, calibration |
@@ -101,8 +101,7 @@ glycogen and fat, grow, fill clutches and bear young. They starve when their res
 out and age by the energy they turn over. Each carries an exact energy and carbon ledger.
 They live on a scaled-down copy of the planet sized to the hardware, each standing for many
 real animals in what it eats. The tests check that ledgers balance, fed animals grow up and breed, hungry
-ones starve in the time their reserves allow, and runs replay bit for bit. Until brains
-arrive they forage by random walk.
+ones starve in the time their reserves allow, and runs replay bit for bit.
 
 Their bodies hold water and salt. They lose it through skin, breath, sweat, urine and dung,
 and get it by drinking, from food, from burning that food, and as snow. Snails seal their
@@ -116,7 +115,19 @@ wide, deep and fast as the real ones. An otter swims across at two metres a seco
 current carries it off, a snail stays on its bank, and ice is a bridge for whatever it bears.
 Warm bodies shiver and cool down slowly in cold water.
 
-Next: brains (Phase 5, design §8).
+Animals have brains: small networks of neurons that evolve and learn. A brain knows only what
+the body's organs tell it (sight and smell to the left and right, thirst, a full gut, the
+taste of a mouthful, feeling sick) and can only walk, turn, eat, drink and take to the water.
+Neural tissue is costly to keep, and too little of it makes a brain erratic. Leaves can be
+poisonous and carry scents that mean nothing by themselves, so every deer has to learn from
+falling sick which plants to leave alone. Nothing is scripted: the instincts of the first
+snails and deer were raised by selection in a nursery that uses the same physics as the world
+(hares borrow the deer's), and from there they evolve. When grassland withers in its dry season, deer walk off to
+land that is still green, which nobody told them to do. The tests check that they find food
+better than chance, learn to avoid the poisonous one of two plants that differ only in scent,
+leave a drought and keep exact books.
+
+Next: evolution and ecology (Phase 6, design §10): predators, mates and new species.
 
 ## Build and run
 
@@ -133,6 +144,7 @@ cargo run --release --bin dirtbox -- life --years 60       # run the microbial e
 cargo run --release --bin dirtbox -- life --until oxygenic --structural 5   # fast-forward to a milestone
 cargo run --release --bin dirtbox -- life --preset earth --plants mix --years 15   # plant modern Earth and watch
 cargo run --release --bin dirtbox -- life --preset earth --plants grass --animals grazer --years 10   # then release snails
+cargo run --release --bin dirtbox -- nursery --animals browser --rounds 40 --out deer.brain   # raise a deer's instincts
 cargo run --release --bin dirtbox -- geology --preset earth --myr 100 --step 20   # grow a world, then watch its plates
 cargo run --release -p dirtbox-viewer               # the 3D globe
 ```

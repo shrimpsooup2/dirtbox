@@ -1,14 +1,15 @@
 //! Phase 5 exit checks (design §8, §13): animals with brains find more food
 //! than chance would give them, learn within their lives which plant makes them
-//! sick, and gather at water when the land dries out; their books balance and
-//! runs replay exactly.
+//! sick, and leave land that dries out; their books balance and runs replay
+//! exactly.
+
+use std::collections::HashMap;
 
 use dirtbox_chemistry::moles_per_bar;
 use dirtbox_core::{Rng, SimTime};
 use dirtbox_grid::CellId;
 use dirtbox_organism::PlantGenome;
 use dirtbox_organism::animal::brain::BrainGene;
-use dirtbox_organism::animal::surface::{Flat, nearest, rivers};
 use dirtbox_organism::animal::{Animal, AnimalGenome, AnimalParams, Animals};
 use dirtbox_sim::World;
 use dirtbox_sim::nursery::{ground, homes, trial};
@@ -139,75 +140,66 @@ fn they_learn_to_leave_the_plant_that_sickens_them() {
     }
 }
 
-/// Whether an animal is in water, or as close to an open river as it would
-/// have to be to drink from it soon.
-fn by_water(w: &World, radius: f64, a: &Animal) -> bool {
-    let s = w.state();
-    if a.ford.is_some() || a.bank.is_some() {
-        return true;
-    }
-    let flat = Flat::around(&s.grid, a.cell, radius);
-    let lines = rivers(&s.grid, &s.terrain, &s.climate, &flat, a.cell, 0.0);
-    nearest(lines, flat.of(a.position)).is_some_and(|(away, ..)| away < 50.0)
-}
-
-/// Where the land has dried out, thirst leads deer to the rivers; where leaves
-/// are wet with rain, they have no reason to go there. Bodies without a brain
-/// come upon rivers by chance alone, in either.
+/// In its dry season grassland withers, and with it the water in its leaves.
+/// Deer with brains then leave it for land that is still green, and keep their
+/// water, while those on green land stay where they are. Bodies without a brain
+/// stay in the drought and dry out.
 #[test]
-fn thirst_leads_them_to_water() {
-    let plants = [PlantGenome::savanna_grass(), PlantGenome::acacia()];
-    let mut w = ground(909, &plants, 2.0).unwrap();
-    let river = |w: &World, c: CellId| w.state().climate.land.river(c as usize).width > 1.0;
-    let rain = |w: &World, c: CellId| w.state().climate.precipitation[c as usize] * DAY;
-    let mut dry = homes(&w, true);
-    dry.retain(|&c| river(&w, c));
-    let mut wet = homes(&w, false);
-    wet.retain(|&c| river(&w, c) && rain(&w, c) > 3.0);
-    let mut stays = |cells: &[CellId], g: &AnimalGenome| {
-        let mut animals = visitors();
-        let count = 80;
-        w.state_mut()
-            .release(&mut animals, cells, g.clone(), count, SimTime::ZERO);
-        let radius = w.state().planet().body.radius() * animals.living_scale();
-        let (mut near, mut seen) = (0, 0);
-        for hour in 1..=5 * 24 {
-            let until = days(hour as f64 / 24.0);
-            w.state_mut().step_apart(&mut animals, until);
-            if hour > 24 {
-                let all = animals.animals().iter();
-                near += all.filter(|a| by_water(&w, radius, a)).count();
-                seen += animals.len();
-            }
-        }
-        let water = animals.animals().iter().map(|a| a.water_left(g));
-        let water = water.sum::<f64>() / animals.len() as f64;
-        let drunk = animals.totals().drunk / count as f64 / 5.0;
-        (near as f64 / seen as f64, water, drunk)
+fn drought_drives_them_to_greener_land() {
+    let mut w = ground(909, &[PlantGenome::savanna_grass()], 2.0).unwrap();
+    let parched = homes(&w, true);
+    let lush: Vec<CellId> = {
+        let v = &w.state().vegetation;
+        let green = |c: &CellId| {
+            let [green, withered] = v.fodder(*c, 1.0);
+            green > 0.5 && withered < 0.1 * green
+        };
+        homes(&w, false).into_iter().filter(green).collect()
     };
-    let mut shares = Vec::new();
-    for (land, cells) in [("dry", &dry), ("wet", &wet)] {
-        for (name, g) in [
-            ("deer", AnimalGenome::deer()),
-            ("brainless", AnimalGenome::browser()),
-        ] {
-            let (near, water, drunk) = stays(cells, &g);
-            eprintln!(
-                "{name} on {land} land ({} cells): {:.1}% of their time by water, {drunk:.2} kg \
-                 drunk a day, {:.0}% of their water left",
-                cells.len(),
-                near * 100.0,
-                water * 100.0,
-            );
-            shares.push((near, water));
-        }
+    let mut fares = |cells: &[CellId], g: &AnimalGenome| {
+        let mut animals = visitors();
+        w.state_mut()
+            .release(&mut animals, cells, g.clone(), 80, SimTime::ZERO);
+        let home: HashMap<u64, CellId> = animals
+            .animals()
+            .iter()
+            .map(|a| (a.serial, a.cell))
+            .collect();
+        w.state_mut().step_apart(&mut animals, days(4.0));
+        let n = animals.len() as f64;
+        let away = |a: &&Animal| !cells.contains(&a.cell);
+        let left = animals.animals().iter().filter(away).count() as f64 / n;
+        let moved = |a: &&Animal| home.get(&a.serial) != Some(&a.cell);
+        let moved = animals.animals().iter().filter(moved).count() as f64 / n;
+        let water = animals.animals().iter().map(|a| a.water_left(g));
+        let water = water.sum::<f64>() / n;
+        (left, moved, water)
+    };
+    let (deer, body) = (AnimalGenome::deer(), AnimalGenome::browser());
+    let mut runs = Vec::new();
+    for (land, name, cells, g) in [
+        ("parched", "deer", &parched, &deer),
+        ("parched", "brainless", &parched, &body),
+        ("green", "deer", &lush, &deer),
+    ] {
+        let run = fares(cells, g);
+        eprintln!(
+            "{name} from {land} land ({} cells), after 4 days: {:.0}% have left such land, \
+             {:.0}% their own cell, {:.0}% of their water left",
+            cells.len(),
+            run.0 * 100.0,
+            run.1 * 100.0,
+            run.2 * 100.0,
+        );
+        runs.push(run);
     }
-    let [dry, dry_brainless, wet, _] = shares[..] else {
+    let [dry, brainless, green] = runs[..] else {
         unreachable!()
     };
-    assert!(dry.0 > 1.5 * dry_brainless.0, "they came by chance");
-    assert!(dry.0 > 1.5 * wet.0, "they came without a need");
-    assert!(dry.1 > dry_brainless.1, "it did them no good");
+    assert!(dry.0 > 0.5, "they stayed in the drought");
+    assert!(dry.0 > 3.0 * brainless.0, "they left by chance");
+    assert!(dry.1 > 1.5 * green.1, "they would have left anyway");
+    assert!(dry.2 > brainless.2 + 0.1, "it did them no good");
 }
 
 fn carbon(w: &World) -> f64 {
