@@ -217,12 +217,10 @@ impl PlantGenome {
         }
     }
 
-    /// A grass of hot, bright country, which concentrates its CO₂. In the dry
-    /// season all of it above the ground dies back and stands as straw.
+    /// A grass of hot, bright country, which concentrates its CO₂.
     pub fn savanna_grass() -> Self {
         PlantGenome {
             max_height: 1.0,
-            deciduous: 1.0,
             temp_optimum: 300.0,
             frost_hardiness: 5.0,
             root_depth: 0.8,

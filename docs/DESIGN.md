@@ -1735,9 +1735,7 @@ physics as everywhere else, and breeds from those that end up with the most ener
   kind has stands of its own, so where an animal goes decides what it eats.
 - *Grass was as juicy in drought as after rain*, so nothing ever had to drink. Plants
   already dropped their leaves in months that weren't worth it; animals now find those
-  leaves withered, as dry and poor as litter. Savanna grass kept a fifth of its blades
-  green through any drought; the real thing dies back to the ground, and now so does
-  ours.
+  leaves withered, as dry and poor as litter.
 - *Learning by how sick it is* blamed the good food eaten while an old meal wore off.
   What teaches is the change.
 - *Learning hardly evolved in short trials.* It costs mistakes first and pays later:
@@ -1749,8 +1747,8 @@ raised in:
 
 | | Raised | No brain | Best of 12 random brains | Middle one |
 |---|---|---|---|---|
-| Deer | +1.7 | +0.4 | −19 | −37 |
-| Snail | +8.8 | +5.1 | +7.1 | −1.7 |
+| Deer | +1.6 | +0.3 | −19 | −34 |
+| Snail | +8.7 | +5.0 | +6.7 | −1.3 |
 
 - *Learned avoidance of toxic food.* Two grasses differ only in scent and one is
   poisonous. Share of the bad one in what deer eat, on the first and the sixth day, and
@@ -1758,14 +1756,14 @@ raised in:
 
 | Poisonous | First day | Sixth day | Sixth day, not learning |
 |---|---|---|---|
-| Plant 0 | 47% | 22% | 82% |
-| Plant 1 | 4% | 1% | 3% |
+| Plant 0 | 46% | 18% | 84% |
+| Plant 1 | 6% | 4% | 7% |
 
   These deer are born with a liking for the scent of plant 0, which came about by chance.
   Learning overrules it when that plant is the bad one.
-- *They leave a drought.* Four days after deer are set down in withered grassland, 98%
-  have left for greener land and they hold 100% of their water. Of the bodies without a
-  brain none has left, and they are down to 69%. Deer set down on green land stay there.
+- *They leave a drought.* Four days after deer are set down in withered grassland, all
+  have left for greener land and they hold 98% of their water. Of the bodies without a
+  brain 2% have left, and they are down to 71%. Deer set down on green land stay there.
 - Books balance and runs replay exactly.
 
 **Known limits**
@@ -1780,6 +1778,10 @@ raised in:
 - Attack, mate, signal, sleep and care are not commands yet, and neither is anything
   of §9.
 - Withered leaves lose their poison at once.
+- Savanna grass keeps a fifth of its blades green through any drought, where the real
+  thing dies back to the ground. Letting it do so cost it too much land to the trees,
+  which are too leafy in dry country (§4.10.3): trees and grass then shared 3 cells
+  instead of 5. That has to wait for better trees.
 
 ---
 
